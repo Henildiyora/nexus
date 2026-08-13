@@ -8,130 +8,235 @@ import (
 	"os"
 
 	"github.com/Henildiyora/nexus/internal/db"
-	"github.com/Henildiyora/nexus/internal/pb/statestore"
+	statestorepb "github.com/Henildiyora/nexus/internal/pb/statestore"
 	"github.com/Henildiyora/nexus/internal/server"
 	"github.com/joho/godotenv"
 	"google.golang.org/grpc"
 )
 
 func main() {
-
-	// Load the .env file
-	err := godotenv.Load()
-	if err != nil {
-		log.Fatalf("Error in loading .env: %v", err)
+	if err := godotenv.Load(); err != nil {
+		log.Fatalf("Error loading .env: %v", err)
 	}
 
-	// Get the connection string from .env file
-	connectionString := os.Getenv("DATABASE_URL")
+	adminConnString := os.Getenv("DATABASE_URL_ADMIN")
+	appConnString := os.Getenv("DATABASE_URL_APP")
+	appPassword := os.Getenv("NEXUS_APP_PASSWORD")
+
+	if adminConnString == "" || appConnString == "" || appPassword == "" {
+		log.Fatal("missing one of DATABASE_URL_ADMIN, DATABASE_URL_APP, NEXUS_APP_PASSWORD")
+	}
 
 	ctx := context.Background()
 
-	// Connect to DB
-	pool, err := db.ConnectDB(ctx, connectionString)
+	// --- Admin pool: used ONLY for one-time setup below, then discarded ---
+	adminPool, err := db.ConnectDB(ctx, adminConnString)
 	if err != nil {
-		log.Fatalf("Connection faild: %v", err)
+		log.Fatalf("Admin connection failed: %v\n", err)
 	}
-	defer pool.Close()
-
-	// Test the connection pool with ping
-	if err := pool.Ping(ctx); err != nil {
-		log.Fatalf("Ping faild %v\n", err)
+	if err := adminPool.Ping(ctx); err != nil {
+		log.Fatalf("Admin ping failed: %v\n", err)
 	}
-	fmt.Println("Connected to CockroachDB pool successfully!")
+	fmt.Println("Connected to CockroachDB (admin) successfully!")
 
-	// -- gRPC service --
-	// Create table if it does not already exist
-	if err := db.InitSchema(ctx, pool); err != nil {
+	if err := db.InitSchema(ctx, adminPool); err != nil {
 		log.Fatalf("Schema init failed: %v\n", err)
 	}
 	fmt.Println("Schema ready.")
 
-	// Build the gRPC server
+	if err := db.SetupRowLevelSecurity(ctx, adminPool); err != nil {
+		log.Fatalf("RLS setup failed: %v\n", err)
+	}
+	fmt.Println("Row-Level Security enabled and enforced.")
+
+	if err := db.SetupAppRole(ctx, adminPool, appPassword); err != nil {
+		log.Fatalf("App role setup failed: %v\n", err)
+	}
+	fmt.Println("Application role (nexus_app) ready.")
+
+	adminPool.Close() // done with admin privileges — close it, don't keep it around
+
+	// --- App pool: this is what the gRPC server actually uses for all traffic ---
+	appPool, err := db.ConnectDB(ctx, appConnString)
+	if err != nil {
+		log.Fatalf("App connection failed: %v\n", err)
+	}
+	defer appPool.Close()
+
+	if err := appPool.Ping(ctx); err != nil {
+		log.Fatalf("App pool ping failed: %v\n", err)
+	}
+	fmt.Println("Connected to CockroachDB (app role) successfully!")
+
+	// --- Build the gRPC server using the APP pool, not admin ---
 	grpcServer := grpc.NewServer()
+	stateStoreServer := server.NewStateStoreServer(appPool)
+	statestorepb.RegisterStateStoreServiceServer(grpcServer, stateStoreServer)
 
-	stateStoreServer := server.NewStateStoreServer(pool)
-
-	// This line registers implementation with the gRPC machinery —
-	// it's how gRPC knows "when a CreateSession call comes in over the network,
-	// route it to stateStoreServer.CreateSession"
-	statestore.RegisterStateStoreServiceServer(grpcServer, stateStoreServer)
-
-	// Start listening
-	port := ":50051" // standard-ish default gRPC dev port, arbitrary otherwise
+	port := ":50051"
 	lis, err := net.Listen("tcp", port)
 	if err != nil {
-		log.Fatalf("failed to listen on %s: %v", port, err)
+		log.Fatalf("Failed to listen on %s: %v", port, err)
 	}
 
 	fmt.Printf("gRPC server listening on %s\n", port)
 
-	// Server() blocks forever, handling incoming RPCs until the process is killed
 	if err := grpcServer.Serve(lis); err != nil {
-		log.Fatalf("failed to serve: %v", err)
+		log.Fatalf("Failed to serve: %v", err)
 	}
-
-	// -- Database db.go function check --
-	// // Create table if it doesn't already exist
-	// if err := db.InitSchema(ctx, pool); err != nil {
-	// 	log.Fatalf("Schema init failed: %v\n", err)
-	// }
-	// fmt.Println("Schema ready.")
-
-	// // Insert a sample session — imagine this is an agent's working memory
-	// sampleState := map[string]interface{}{
-	// 	"last_action": "searched_docs_new",
-	// 	"step_count":  3,
-	// }
-	// newID, err := db.InsertSession(ctx, pool, "agent-001", "tenant-henil", sampleState)
-	// if err != nil {
-	// 	log.Fatalf("Insert failed: %v\n", err)
-	// }
-	// fmt.Printf("Inserted session with ID: %s\n", newID)
-
-	// // Read it back to prove round-trip works
-	// session, err := db.GetSession(ctx, pool, newID, "tenant-henil")
-	// if err != nil {
-	// 	log.Fatalf("Get failed: %v\n", err)
-	// }
-	// fmt.Printf("Fetched session: %+v\n", session)
-
-	// sessionID, err := uuid.Parse("72e75ca4-38b1-434e-b180-6fee7039fc0a")
-	// if err != nil {
-	// 	log.Fatalf("invalid uuid: %v\n", err)
-	// }
-	// tenantID := "tenant-henil"
-	// newState := map[string]interface{}{"note": "Updated via UpdateSession"}
-	// if err := db.UpdateSession(ctx, pool, sessionID, tenantID, newState); err != nil {
-	// 	log.Fatalf("UpdateSession failed: %v\n", err)
-	// }
-	// fmt.Println("Session updated successfully")
-
-	// // Confirm the update actually took effect
-	// updated, err := db.GetSession(ctx, pool, sessionID, tenantID)
-	// if err != nil {
-	// 	log.Fatalf("GetSession after update failed: %v\n", err)
-	// }
-	// fmt.Printf("Session after update: %+v\n", updated)
-
-	// // Time travel
-	// fmt.Println("Sleeping 6 seconds before checking history...")
-	// time.Sleep(6 * time.Second)
-
-	// past, err := db.GetSessionAsOf(ctx, pool, sessionID, tenantID, "5 seconds")
-	// if err != nil {
-	// 	log.Fatalf("GetSessionAsOf failed: %v\n", err)
-	// }
-	// fmt.Printf("Session state ~5s ago (should be OLD state, before this update): %+v\n", past)
-
-	// // Delete
-	// if err := db.DeleteSession(ctx, pool, sessionID, tenantID); err != nil {
-	// 	log.Fatalf("Delete session failed: %v/n", err)
-	// }
-
-	// _, err = db.GetSession(ctx, pool, sessionID, tenantID)
-	// if err != nil {
-	// 	fmt.Println("Correctly confirmed deletion — session no longer found:", err)
-	// }
-
 }
+
+// package main
+
+// import (
+// 	"context"
+// 	"fmt"
+// 	"log"
+// 	"os"
+
+// 	"github.com/Henildiyora/nexus/internal/db"
+// 	"github.com/joho/godotenv"
+// )
+
+// func main() {
+
+// 	// Load the .env file
+// 	err := godotenv.Load()
+// 	if err != nil {
+// 		log.Fatalf("Error in loading .env: %v", err)
+// 	}
+
+// 	// Get the connection string from .env file
+// 	connectionString := os.Getenv("DATABASE_URL")
+
+// 	ctx := context.Background()
+
+// 	// Connect to DB
+// 	pool, err := db.ConnectDB(ctx, connectionString)
+// 	if err != nil {
+// 		log.Fatalf("Connection faild: %v", err)
+// 	}
+// 	defer pool.Close()
+
+// 	// Test the connection pool with ping
+// 	if err := pool.Ping(ctx); err != nil {
+// 		log.Fatalf("Ping faild %v\n", err)
+// 	}
+// 	fmt.Println("Connected to CockroachDB pool successfully!")
+
+// 	if err := db.InitSchema(ctx, pool); err != nil {
+// 		log.Fatalf("Schema init failed: %v\n", err)
+// 	}
+// 	fmt.Println("Schema ready.")
+
+// 	if err := db.SetupRowLevelSecurity(ctx, pool); err != nil {
+// 		log.Fatalf("RLS setup failed: %v\n", err)
+// 	}
+// 	fmt.Println("Row-Level Security enabled and enforced.")
+
+// 	appPassword := os.Getenv("NEXUS_APP_PASSWORD")
+// 	if appPassword == "" {
+// 		log.Fatal("NEXUS_APP_PASSWORD not set in .env")
+// 	}
+// 	if err := db.SetupAppRole(ctx, pool, appPassword); err != nil {
+// 		log.Fatalf("App role setup failed: %v\n", err)
+// 	}
+// 	fmt.Println("Application role (nexus_app) ready.")
+
+// 	// // -- gRPC service --
+// 	// // Create table if it does not already exist
+// 	// if err := db.InitSchema(ctx, pool); err != nil {
+// 	// 	log.Fatalf("Schema init failed: %v\n", err)
+// 	// }
+// 	// fmt.Println("Schema ready.")
+
+// 	// // Build the gRPC server
+// 	// grpcServer := grpc.NewServer()
+
+// 	// stateStoreServer := server.NewStateStoreServer(pool)
+
+// 	// // This line registers implementation with the gRPC machinery —
+// 	// // it's how gRPC knows "when a CreateSession call comes in over the network,
+// 	// // route it to stateStoreServer.CreateSession"
+// 	// statestore.RegisterStateStoreServiceServer(grpcServer, stateStoreServer)
+
+// 	// // Start listening
+// 	// port := ":50051" // standard-ish default gRPC dev port, arbitrary otherwise
+// 	// lis, err := net.Listen("tcp", port)
+// 	// if err != nil {
+// 	// 	log.Fatalf("failed to listen on %s: %v", port, err)
+// 	// }
+
+// 	// fmt.Printf("gRPC server listening on %s\n", port)
+
+// 	// // Server() blocks forever, handling incoming RPCs until the process is killed
+// 	// if err := grpcServer.Serve(lis); err != nil {
+// 	// 	log.Fatalf("failed to serve: %v", err)
+// 	// }
+
+// 	// -- gRPC service ends --
+
+// 	// -- Database db.go function check --
+// 	// // Create table if it doesn't already exist
+// 	// if err := db.InitSchema(ctx, pool); err != nil {
+// 	// 	log.Fatalf("Schema init failed: %v\n", err)
+// 	// }
+// 	// fmt.Println("Schema ready.")
+
+// 	// // Insert a sample session — imagine this is an agent's working memory
+// 	// sampleState := map[string]interface{}{
+// 	// 	"last_action": "searched_docs_new",
+// 	// 	"step_count":  3,
+// 	// }
+// 	// newID, err := db.InsertSession(ctx, pool, "agent-001", "tenant-henil", sampleState)
+// 	// if err != nil {
+// 	// 	log.Fatalf("Insert failed: %v\n", err)
+// 	// }
+// 	// fmt.Printf("Inserted session with ID: %s\n", newID)
+
+// 	// // Read it back to prove round-trip works
+// 	// session, err := db.GetSession(ctx, pool, newID, "tenant-henil")
+// 	// if err != nil {
+// 	// 	log.Fatalf("Get failed: %v\n", err)
+// 	// }
+// 	// fmt.Printf("Fetched session: %+v\n", session)
+
+// 	// sessionID, err := uuid.Parse("72e75ca4-38b1-434e-b180-6fee7039fc0a")
+// 	// if err != nil {
+// 	// 	log.Fatalf("invalid uuid: %v\n", err)
+// 	// }
+// 	// tenantID := "tenant-henil"
+// 	// newState := map[string]interface{}{"note": "Updated via UpdateSession"}
+// 	// if err := db.UpdateSession(ctx, pool, sessionID, tenantID, newState); err != nil {
+// 	// 	log.Fatalf("UpdateSession failed: %v\n", err)
+// 	// }
+// 	// fmt.Println("Session updated successfully")
+
+// 	// // Confirm the update actually took effect
+// 	// updated, err := db.GetSession(ctx, pool, sessionID, tenantID)
+// 	// if err != nil {
+// 	// 	log.Fatalf("GetSession after update failed: %v\n", err)
+// 	// }
+// 	// fmt.Printf("Session after update: %+v\n", updated)
+
+// 	// // Time travel
+// 	// fmt.Println("Sleeping 6 seconds before checking history...")
+// 	// time.Sleep(6 * time.Second)
+
+// 	// past, err := db.GetSessionAsOf(ctx, pool, sessionID, tenantID, "5 seconds")
+// 	// if err != nil {
+// 	// 	log.Fatalf("GetSessionAsOf failed: %v\n", err)
+// 	// }
+// 	// fmt.Printf("Session state ~5s ago (should be OLD state, before this update): %+v\n", past)
+
+// 	// // Delete
+// 	// if err := db.DeleteSession(ctx, pool, sessionID, tenantID); err != nil {
+// 	// 	log.Fatalf("Delete session failed: %v/n", err)
+// 	// }
+
+// 	// _, err = db.GetSession(ctx, pool, sessionID, tenantID)
+// 	// if err != nil {
+// 	// 	fmt.Println("Correctly confirmed deletion — session no longer found:", err)
+// 	// }
+
+// }

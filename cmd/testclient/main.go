@@ -130,4 +130,16 @@ func main() {
 		fmt.Println("Correctly confirmed deletion via gRPC:", err)
 	}
 
+	// --- RLS proof test: try to read a tenant-henil session while our
+	// tenant context is set to a DIFFERENT tenant ---
+	crossTenantResp, err := client.GetSession(ctx2, &statestorepb.GetSessionRequest{
+		Id:       createResp.Session.Id, // a real session ID belonging to tenant-henil
+		TenantId: "some-other-tenant",   // WRONG tenant on purpose
+	})
+	if err != nil {
+		fmt.Println("RLS correctly blocked cross-tenant read:", err)
+	} else {
+		fmt.Println("!!! RLS FAILED — got data across tenants:", crossTenantResp.Session)
+	}
+
 }

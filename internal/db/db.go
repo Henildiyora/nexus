@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -66,37 +69,42 @@ func InsertSession(ctx context.Context, pool *pgxpool.Pool, agentID string, tena
 	}
 
 	var newID uuid.UUID
-	query := `
-	INSERT INTO agent_sessions (agent_id, tenant_id, state)
-	VALUES ($1,$2,$3)
-	RETURNING id;
-	`
 
-	// RETURNING id lets us get the DB-generated UUID back in the same round trip
-	// instead of doing a separate SELECT after inserting.
-	err = pool.QueryRow(ctx, query, agentID, tenantID, stateJSON).Scan(&newID)
+	err = WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+
+		query := `
+		INSERT INTO agent_sessions (agent_id, tenant_id, state)
+		VALUES ($1,$2,$3)
+		RETURNING id;
+		`
+		// RETURNING id lets us get the DB-generated UUID back in the same round trip
+		// instead of doing a separate SELECT after inserting.
+		return tx.QueryRow(ctx, query, agentID, tenantID, stateJSON).Scan(&newID)
+	})
+
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("failed to insert session: %w", err)
 	}
 	return newID, nil
 }
 
-// GetSession now requires tenantID too — you can ONLY fetch a session
-// if you know both its ID and its correct tenant. This is a cheap but
-// real first line of defense against cross-tenant data leaks.
+// GetSession now relies on RLS as the real guarantee — the WHERE tenant_id
+// clause stays as defense-in-depth (belt and suspenders), but even without
+// it, RLS would block cross-tenant rows at the database level.
 func GetSession(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenantID string) (*AgentSession, error) {
-	query := `
-		SELECT 	id, agent_id, tenant_id, state, created_at, updated_at
-		FROM agent_sessions
-		WHERE id = $1 AND tenant_id = $2;
-	`
-
 	var s AgentSession
-	var stateJSON []byte // scan JSONB into raw bytes first, then unmarshal
+	var stateJSON []byte
 
-	err := pool.QueryRow(ctx, query, id, tenantID).Scan(
-		&s.ID, &s.AgentID, &s.TenantID, &stateJSON, &s.CreatedAt, &s.UpdatedAt,
-	)
+	err := WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+		query := `
+			SELECT id, agent_id, tenant_id, state, created_at, updated_at
+			FROM agent_sessions
+			WHERE id = $1 AND tenant_id = $2;
+		`
+		return tx.QueryRow(ctx, query, id, tenantID).Scan(
+			&s.ID, &s.AgentID, &s.TenantID, &stateJSON, &s.CreatedAt, &s.UpdatedAt,
+		)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
@@ -108,102 +116,207 @@ func GetSession(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenantID 
 	return &s, nil
 }
 
-// ListSessionsByTenant returns ALL sessions beloging to one tenant,
-// across all of the tenant's agents. Useful for admin/debug views.
+// ListSessionsByTenant returns ALL sessions belonging to one tenant,
+// across all of that tenant's agents. Useful for admin/debug views.
+//
+// Note: row scanning happens INSIDE the WithTenantContext closure, not after —
+// because rows are tied to the transaction (tx), and that transaction commits
+// and closes as soon as the closure returns. If we tried to iterate rows
+// after WithTenantContext returned, the underlying connection would already
+// be released back to the pool.
 func ListSessionsByTenant(ctx context.Context, pool *pgxpool.Pool, tenantID string) ([]AgentSession, error) {
-	query := `
-	SELECT id, agent_id, tenant_id, state, created_at, updated_at
-	FROM agent_sessions
-	WHERE tenant_id = $1
-	ORDER BY created_at DESC;
-	`
+	var sessions []AgentSession // declared outside so it survives after the closure returns
 
-	rows, err := pool.Query(ctx, query, tenantID)
+	err := WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+		query := `
+			SELECT id, agent_id, tenant_id, state, created_at, updated_at
+			FROM agent_sessions
+			WHERE tenant_id = $1
+			ORDER BY created_at DESC;
+		`
+		rows, err := tx.Query(ctx, query, tenantID)
+		if err != nil {
+			return fmt.Errorf("failed to list sessions: %w", err)
+		}
+		defer rows.Close() // ALWAYS close rows — leaking these exhausts pool connections
+
+		for rows.Next() {
+			var s AgentSession
+			var stateJSON []byte
+			if err := rows.Scan(&s.ID, &s.AgentID, &s.TenantID, &stateJSON, &s.CreatedAt, &s.UpdatedAt); err != nil {
+				return fmt.Errorf("failed to scan row: %w", err)
+			}
+			if err := json.Unmarshal(stateJSON, &s.State); err != nil {
+				return fmt.Errorf("failed to unmarshal state: %w", err)
+			}
+			sessions = append(sessions, s)
+		}
+
+		// rows.Err() catches errors that happened DURING iteration
+		// (e.g. connection dropped mid-scan) — easy to forget, easy bug source.
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("row iteration error: %w", err)
+		}
+
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to list sessions: %w", err)
-	}
-	defer rows.Close() // ALWAYS close rows — leaking these exhausts pool connections
-
-	var sessions []AgentSession
-	for rows.Next() {
-		var s AgentSession
-		var stateJSON []byte
-		if err := rows.Scan(&s.ID, &s.AgentID, &s.TenantID, &stateJSON, &s.CreatedAt, &s.UpdatedAt); err != nil {
-			return nil, fmt.Errorf("failed to scan roe: %w", err)
-		}
-
-		if err := json.Unmarshal(stateJSON, &s.State); err != nil {
-			return nil, fmt.Errorf("failed to unmarshal state: %w", err)
-		}
-		sessions = append(sessions, s)
-	}
-
-	// rows.Err() catches errors that happened DURING interation
-	// (e.g. connection dropped mid-scan) - easy to forget, easy bug source.
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("row interation error: %w", err)
+		return nil, err
 	}
 
 	return sessions, nil
 }
 
-// UpdateSession overwrite the state blob for an existing session and
-// bumps updated_at. Notice created_at is untouched - we only SET the
-// columns the should actually change.
+// ListSessionsByAgent narrows further: one specific agent within one tenant.
+// This is the query pattern an agent itself would use to load its own history.
+//
+// Note: row scanning happens INSIDE the WithTenantContext closure, not after —
+// because rows are tied to the transaction (tx), and that transaction commits
+// and closes as soon as the closure returns.
+func ListSessionsByAgent(ctx context.Context, pool *pgxpool.Pool, tenantID string, agentID string) ([]AgentSession, error) {
+	var sessions []AgentSession // declared outside so it survives after the closure returns
+
+	// IMPORTANT: WithTenantContext gets tenantID here, NOT agentID —
+	// this is what sets app.current_tenant for RLS. Mixing these up would
+	// either set the wrong RLS context or silently return zero rows.
+	err := WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+		query := `
+			SELECT id, agent_id, tenant_id, state, created_at, updated_at
+			FROM agent_sessions
+			WHERE tenant_id = $1 AND agent_id = $2
+			ORDER BY created_at DESC;
+		`
+		rows, err := tx.Query(ctx, query, tenantID, agentID)
+		if err != nil {
+			return fmt.Errorf("failed to list sessions: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var s AgentSession
+			var stateJSON []byte
+			if err := rows.Scan(&s.ID, &s.AgentID, &s.TenantID, &stateJSON, &s.CreatedAt, &s.UpdatedAt); err != nil {
+				return fmt.Errorf("failed to scan row: %w", err)
+			}
+			if err := json.Unmarshal(stateJSON, &s.State); err != nil {
+				return fmt.Errorf("failed to unmarshal state: %w", err)
+			}
+			sessions = append(sessions, s)
+		}
+
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("row iteration error: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return sessions, nil
+}
+
+// UpdateSession overwrites the state blob for an existing session and
+// bumps updated_at. Notice created_at is untouched — we only SET the
+// columns that should actually change.
 func UpdateSession(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenantID string, newState map[string]interface{}) error {
 	stateJSON, err := json.Marshal(newState)
 	if err != nil {
 		return fmt.Errorf("failed to marshal state: %w", err)
 	}
 
-	query := `
-	UPDATE agent_sessions
-	SET state = $1, updated_at = now()
-	WHERE id = $2 AND tenant_id = $3;
-	`
+	// rowsAffected declared outside the closure so it survives after
+	// WithTenantContext returns — same capture pattern as InsertSession's newID.
+	var rowsAffected int64
 
-	// Exec (not QueryRow) because UPDATE doesn't return roes by default.
-	tag, err := pool.Exec(ctx, query, stateJSON, id, tenantID)
+	err = WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+		query := `
+			UPDATE agent_sessions
+			SET state = $1, updated_at = now()
+			WHERE id = $2 AND tenant_id = $3;
+		`
+		// Exec (not QueryRow) because UPDATE doesn't return rows by default.
+		tag, err := tx.Exec(ctx, query, stateJSON, id, tenantID)
+		if err != nil {
+			return err
+		}
+		rowsAffected = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("failed to update session: %w", err)
 	}
 
-	// tag.RowsAffected() tells us if the WHERE clause actually matched anything.
-	// If 0 rows were affected, either the id doesn't exist OR the tenantID was
+	// rowsAffected == 0 means either the id doesn't exist OR the tenantID was
 	// wrong — same tenant-isolation protection pattern as GetSession.
-	if tag.RowsAffected() == 0 {
+	// This is now backed by RLS too, not just this app-level check.
+	if rowsAffected == 0 {
 		return fmt.Errorf("no session found with id=%s for tenant=%s", id, tenantID)
 	}
 
 	return nil
 }
 
-// DeleteSession hard-deletes a session row. Tenant-scoped like everything else.
+// DeleteSession hard-deletes a session row. Tenant-scoped like everything else,
+// now running inside the tenant transaction context so RLS enforces it too.
 func DeleteSession(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenantID string) error {
-	query := `
-		DELETE FROM agent_sessions
-		WHERE id = $1 AND tenant_id = $2;`
+	var rowsAffected int64
 
-	tag, err := pool.Exec(ctx, query, id, tenantID)
+	err := WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+		query := `
+			DELETE FROM agent_sessions
+			WHERE id = $1 AND tenant_id = $2;
+		`
+		tag, err := tx.Exec(ctx, query, id, tenantID)
+		if err != nil {
+			return err
+		}
+		rowsAffected = tag.RowsAffected()
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("failed to delete session: %w", err)
 	}
 
-	if tag.RowsAffected() == 0 {
+	if rowsAffected == 0 {
 		return fmt.Errorf("no session found with id=%s for tenant=%s", id, tenantID)
 	}
 
 	return nil
 }
 
-// GetSessionAsOf fetches what a session's state looked like at a past point in time,
-// using CockroachDB's native time-travel (AS OF SYSTEM TIME) — no audit table needed.
-// `interval` is a Postgres-style interval string, e.g. "10 seconds", "5 minutes".
+// GetSessionAsOf fetches what a session's state looked like at a past point in time.
+//
+// This function CANNOT use WithTenantContext's transaction pattern — AS OF
+// SYSTEM TIME pins a query to a past timestamp, which conflicts with a
+// transaction that's already been pinned to "now" by SET LOCAL inside BEGIN.
+// Instead, we acquire a raw connection directly from the pool, set the
+// session variable with plain SET (session-scoped, not transaction-scoped),
+// run the query, then manually reset the setting before releasing the
+// connection — since pooled connections get reused by other requests, and
+// a leftover session variable would leak tenant context to the next caller.
 func GetSessionAsOf(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenantID string, interval string) (*AgentSession, error) {
-	// NOTE: AS OF SYSTEM TIME can't be parameterized with $N placeholders in all
-	// drivers/positions the same way normal values can — safest reliable approach
-	// is fmt.Sprintf here since `interval` is a trusted, internally-controlled string,
-	// not raw user input passed straight through in a real API yet.
+	if !isSafeIdentifier(tenantID) {
+		return nil, fmt.Errorf("invalid tenant id format: %q", tenantID)
+	}
+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to acquire connection: %w", err)
+	}
+	defer conn.Release()
+
+	// Plain SET (session-scoped) since there's no transaction wrapping this.
+	setQuery := fmt.Sprintf("SET app.current_tenant = %s", quoteLiteral(tenantID))
+	if _, err := conn.Exec(ctx, setQuery); err != nil {
+		return nil, fmt.Errorf("failed to set tenant context: %w", err)
+	}
+	// Always reset before this connection goes back to the pool — otherwise
+	// the NEXT request that reuses this connection would inherit this tenant's
+	// context, which would be a serious cross-tenant leak.
+	defer conn.Exec(ctx, "RESET app.current_tenant")
+
 	query := fmt.Sprintf(`
 		SELECT id, agent_id, tenant_id, state, created_at, updated_at
 		FROM agent_sessions AS OF SYSTEM TIME '-%s'
@@ -213,12 +326,129 @@ func GetSessionAsOf(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenan
 	var s AgentSession
 	var stateJSON []byte
 
-	err := pool.QueryRow(ctx, query, id, tenantID).Scan(
+	err = conn.QueryRow(ctx, query, id, tenantID).Scan(
 		&s.ID, &s.AgentID, &s.TenantID, &stateJSON, &s.CreatedAt, &s.UpdatedAt,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get historical session: %w", err)
 	}
 
+	if err := json.Unmarshal(stateJSON, &s.State); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal state: %w", err)
+	}
+
 	return &s, nil
+}
+
+// SetupRowLevelSecurity enables and configures Row-Level Security on
+// agent_sessions. Safe to run multiple times (idempotent) — CockroachDB
+// will error on "already enabled" / "policy already exists" cases, which
+// we catch and ignore so this can run on every app startup without failing.
+func SetupRowLevelSecurity(ctx context.Context, pool *pgxpool.Pool) error {
+	statements := []struct {
+		sql         string
+		ignoreExist bool // if true, "already exists"-type errors are OK
+	}{
+		{`ALTER TABLE agent_sessions SET (schema_locked = false)`, false},
+		{`ALTER TABLE agent_sessions ENABLE ROW LEVEL SECURITY`, true},
+		{`ALTER TABLE agent_sessions FORCE ROW LEVEL SECURITY`, true},
+		{
+			`CREATE POLICY tenant_isolation_policy ON agent_sessions
+				USING (tenant_id = current_setting('app.current_tenant', true))
+				WITH CHECK (tenant_id = current_setting('app.current_tenant', true))`,
+			true,
+		},
+		{`ALTER TABLE agent_sessions SET (schema_locked = true)`, false},
+	}
+
+	for _, s := range statements {
+		_, err := pool.Exec(ctx, s.sql)
+		if err != nil {
+			// If this statement is allowed to "already exist", check the error
+			// message loosely and skip it rather than failing the whole setup.
+			if s.ignoreExist && isAlreadyExistsErr(err) {
+				continue
+			}
+			return fmt.Errorf("RLS setup failed on statement %q: %w", s.sql, err)
+		}
+	}
+
+	return nil
+}
+
+// isAlreadyExistsErr does a simple substring check on common Postgres/CockroachDB
+// "already exists" / "already enabled" error phrasing. Not bulletproof, but
+// good enough for idempotent startup migrations in a project this size.
+func isAlreadyExistsErr(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "already exists") ||
+		strings.Contains(msg, "already enabled")
+}
+
+// SetupAppRole creates a dedicated, non-owner role for the application to
+// connect as. This role is NOT the table owner, so RLS policies apply to it
+// fully. Real systems always separate "admin/migration identity" from
+// "runtime application identity" — this is that separation, done in code.
+func SetupAppRole(ctx context.Context, pool *pgxpool.Pool, appPassword string) error {
+	// create the role, ignoring "already exists" for idempotency
+	createRoleSQL := fmt.Sprintf(
+		`CREATE ROLE nexus_app WITH LOGIN PASSWORD '%s'`,
+		appPassword, // see note below on why this is safe here
+	)
+	if _, err := pool.Exec(ctx, createRoleSQL); err != nil {
+		if !isAlreadyExistsErr(err) {
+			return fmt.Errorf("failed to create nexus_app role: %w", err)
+		}
+		// Role already exists — update its password anyway, in case it changed
+		alterSQL := fmt.Sprintf(`ALTER ROLE nexus_app WITH LOGIN PASSWORD '%s'`, appPassword)
+		if _, err := pool.Exec(ctx, alterSQL); err != nil {
+			return fmt.Errorf("failed to update nexus_app password: %w", err)
+		}
+	}
+
+	// Step 2: grant table-level permissions — SELECT/INSERT/UPDATE/DELETE only.
+	// Deliberately NOT granting DROP, ALTER, or ownership — this role should
+	// only ever do runtime data operations, never schema changes.
+	grantSQL := `GRANT SELECT, INSERT, UPDATE, DELETE ON agent_sessions TO nexus_app`
+	if _, err := pool.Exec(ctx, grantSQL); err != nil {
+		return fmt.Errorf("failed to grant permissions to nexus_app: %w", err)
+	}
+
+	return nil
+}
+
+// WithTenantContext runs fn inside a transaction where app.current_tenant is
+// set to tenantID for that transaction only (SET LOCAL auto-resets on commit/
+// rollback, so pooled connections never leak tenant context between requests).
+func WithTenantContext(ctx context.Context, pool *pgxpool.Pool, tenantID string, fn func(tx pgx.Tx) error) error {
+	if !isSafeIdentifier(tenantID) {
+		return fmt.Errorf("invalid tenant id format: %q", tenantID)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx) // no-op if already committed
+
+	setQuery := fmt.Sprintf("SET LOCAL app.current_tenant = %s", quoteLiteral(tenantID))
+	if _, err := tx.Exec(ctx, setQuery); err != nil {
+		return fmt.Errorf("failed to set tenant context: %w", err)
+	}
+
+	if err := fn(tx); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+var safeIdentifierPattern = regexp.MustCompile(`^[a-zA-Z0-9_\-]+$`)
+
+func isSafeIdentifier(s string) bool {
+	return safeIdentifierPattern.MatchString(s) && len(s) < 128
+}
+
+func quoteLiteral(s string) string {
+	return "'" + s + "'"
 }
