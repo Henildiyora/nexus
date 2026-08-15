@@ -20,6 +20,9 @@ service StateStoreService {
   rpc DeleteSession (DeleteSessionRequest) returns (DeleteSessionResponse);
   rpc GetSessionAsOf (GetSessionAsOfRequest) returns (SessionResponse);
 
+  rpc CreateSessionWithEmbedding (CreateSessionWithEmbeddingRequest) returns (SessionResponse);
+  rpc SearchSimilarSessions (SearchSimilarSessionsRequest) returns (SearchSimilarSessionsResponse);
+
 }
 
 // --- Messages (these are "structs" in protobuf language)
@@ -75,4 +78,21 @@ message SessionResponse {
 
 message ListSessionsResponse {
   repeated Session sessions = 1; // "repeated" = a list/array in protobuf
+}
+
+message CreateSessionWithEmbeddingRequest {
+  string agent_id = 1;
+  string tenant_id = 2;
+  google.protobuf.Struct state = 3;
+  repeated float embedding = 4; // 384 floats from the Python embedding model
+}
+
+message SearchSimilarSessionsRequest {
+  string tenant_id = 1;
+  repeated float query_embedding = 2;
+  int32 limit = 3;
+}
+
+message SearchSimilarSessionsResponse {
+  repeated Session sessions = 1;
 }

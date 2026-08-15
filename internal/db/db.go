@@ -452,3 +452,112 @@ func isSafeIdentifier(s string) bool {
 func quoteLiteral(s string) string {
 	return "'" + s + "'"
 }
+
+// SetupVectorSearch adds a VECTOR column for semantic memory and creates a
+// tenant-partitioned vector index. Using tenant_id as a "prefix column"
+// means CockroachDB maintains a SEPARATE vector index per tenant internally —
+// so a similarity search for tenant A only ever scans tenant A's vectors,
+// no matter how large other tenants' data grows. This is the same isolation
+// principle as RLS, applied to vector search specifically.
+func SetupVectorSearch(ctx context.Context, pool *pgxpool.Pool) error {
+	statements := []struct {
+		sql         string
+		ignoreExist bool
+	}{
+		{`ALTER TABLE agent_sessions SET (schema_locked = false)`, false},
+		{`ALTER TABLE agent_sessions ADD COLUMN state_embedding VECTOR(384)`, true},
+		{`CREATE VECTOR INDEX idx_tenant_embedding ON agent_sessions (tenant_id, state_embedding)`, true},
+		{`ALTER TABLE agent_sessions SET (schema_locked = true)`, false},
+	}
+
+	for _, s := range statements {
+		_, err := pool.Exec(ctx, s.sql)
+		if err != nil {
+			if s.ignoreExist && isAlreadyExistsErr(err) {
+				continue
+			}
+
+			return fmt.Errorf("Vector search setup failed on statement %q: %w")
+		}
+	}
+
+	return nil
+}
+
+// InsertSessionWithEmbedding stores a session along with its precomputed
+// semantic embedding vector. The embedding itself is generated in Python
+func InsertSessionWithEmbedding(ctx context.Context, pool *pgxpool.Pool, agentID, tenantID string, state map[string]interface{}, embedding []float32) (uuid.UUID, error) {
+	stateJSON, err := json.Marshal(state)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("failed to marshal state: %w", err)
+	}
+
+	// CockroachDB's VECTOR type accepts a string literal like '[0.1, 0.2, ...]' —
+	// so we format the Go float32 slice into that exact text representation.
+	embeddingStr := formatVector(embedding)
+
+	var newID uuid.UUID
+	err = WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+		query := `
+			INSERT INTO agent_sessions (agent_id, tenant_id, state, state_embedding)
+			VALUES ($1, $2, $3, $4)
+			RETURNING id;
+		`
+		return tx.QueryRow(ctx, query, agentID, tenantID, stateJSON, embeddingStr).Scan(&newID)
+	})
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("failed to insert session with embedding: %w", err)
+	}
+	return newID, nil
+}
+
+// formatVector converts a Go float32 slice into CockroachDB's VECTOR literal
+// text format: '[0.123456, -0.234567, ...]'
+func formatVector(v []float32) string {
+	parts := make([]string, len(v))
+	for i, f := range v {
+		parts[i] = fmt.Sprintf("%f", f)
+	}
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+// SearchSimilarSessions finds the `limit` closest sessions to a query embedding,
+// scoped to one tenant. Uses CockroachDB's <-> operator (vector distance) —
+// since the index is partitioned by tenant_id (prefix column), this search
+// only scans that tenant's own vectors, no matter how large the table gets.
+func SearchSimilarSessions(ctx context.Context, pool *pgxpool.Pool, tenantID string, queryEmbedding []float32, limit int) ([]AgentSession, error) {
+	embeddingStr := formatVector(queryEmbedding)
+	var sessions []AgentSession
+
+	err := WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+		query := `
+			SELECT id, agent_id, tenant_id, state, created_at, updated_at
+			FROM agent_sessions
+			WHERE tenant_id = $1 AND state_embedding IS NOT NULL
+			ORDER BY state_embedding <-> $2
+			LIMIT $3;
+		`
+		rows, err := tx.Query(ctx, query, tenantID, embeddingStr, limit)
+		if err != nil {
+			return fmt.Errorf("failed to search similar sessions: %w", err)
+		}
+		defer rows.Close()
+
+		for rows.Next() {
+			var s AgentSession
+			var stateJSON []byte
+			if err := rows.Scan(&s.ID, &s.AgentID, &s.TenantID, &stateJSON, &s.CreatedAt, &s.UpdatedAt); err != nil {
+				return fmt.Errorf("failed to scan row: %w", err)
+			}
+			if err := json.Unmarshal(stateJSON, &s.State); err != nil {
+				return fmt.Errorf("failed to unmarshal state: %w", err)
+			}
+			sessions = append(sessions, s)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sessions, nil
+}

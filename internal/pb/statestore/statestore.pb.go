@@ -567,6 +567,178 @@ func (x *ListSessionsResponse) GetSessions() []*Session {
 	return nil
 }
 
+type CreateSessionWithEmbeddingRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	TenantId      string                 `protobuf:"bytes,2,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	State         *structpb.Struct       `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"`
+	Embedding     []float32              `protobuf:"fixed32,4,rep,packed,name=embedding,proto3" json:"embedding,omitempty"` // 384 floats from the Python embedding model
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateSessionWithEmbeddingRequest) Reset() {
+	*x = CreateSessionWithEmbeddingRequest{}
+	mi := &file_statestore_statestore_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateSessionWithEmbeddingRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateSessionWithEmbeddingRequest) ProtoMessage() {}
+
+func (x *CreateSessionWithEmbeddingRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_statestore_statestore_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateSessionWithEmbeddingRequest.ProtoReflect.Descriptor instead.
+func (*CreateSessionWithEmbeddingRequest) Descriptor() ([]byte, []int) {
+	return file_statestore_statestore_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *CreateSessionWithEmbeddingRequest) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *CreateSessionWithEmbeddingRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *CreateSessionWithEmbeddingRequest) GetState() *structpb.Struct {
+	if x != nil {
+		return x.State
+	}
+	return nil
+}
+
+func (x *CreateSessionWithEmbeddingRequest) GetEmbedding() []float32 {
+	if x != nil {
+		return x.Embedding
+	}
+	return nil
+}
+
+type SearchSimilarSessionsRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	TenantId       string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	QueryEmbedding []float32              `protobuf:"fixed32,2,rep,packed,name=query_embedding,json=queryEmbedding,proto3" json:"query_embedding,omitempty"`
+	Limit          int32                  `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *SearchSimilarSessionsRequest) Reset() {
+	*x = SearchSimilarSessionsRequest{}
+	mi := &file_statestore_statestore_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SearchSimilarSessionsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SearchSimilarSessionsRequest) ProtoMessage() {}
+
+func (x *SearchSimilarSessionsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_statestore_statestore_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SearchSimilarSessionsRequest.ProtoReflect.Descriptor instead.
+func (*SearchSimilarSessionsRequest) Descriptor() ([]byte, []int) {
+	return file_statestore_statestore_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *SearchSimilarSessionsRequest) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *SearchSimilarSessionsRequest) GetQueryEmbedding() []float32 {
+	if x != nil {
+		return x.QueryEmbedding
+	}
+	return nil
+}
+
+func (x *SearchSimilarSessionsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type SearchSimilarSessionsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Sessions      []*Session             `protobuf:"bytes,1,rep,name=sessions,proto3" json:"sessions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SearchSimilarSessionsResponse) Reset() {
+	*x = SearchSimilarSessionsResponse{}
+	mi := &file_statestore_statestore_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SearchSimilarSessionsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SearchSimilarSessionsResponse) ProtoMessage() {}
+
+func (x *SearchSimilarSessionsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_statestore_statestore_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SearchSimilarSessionsResponse.ProtoReflect.Descriptor instead.
+func (*SearchSimilarSessionsResponse) Descriptor() ([]byte, []int) {
+	return file_statestore_statestore_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *SearchSimilarSessionsResponse) GetSessions() []*Session {
+	if x != nil {
+		return x.Sessions
+	}
+	return nil
+}
+
 var File_statestore_statestore_proto protoreflect.FileDescriptor
 
 const file_statestore_statestore_proto_rawDesc = "" +
@@ -607,7 +779,18 @@ const file_statestore_statestore_proto_rawDesc = "" +
 	"\x0fSessionResponse\x12-\n" +
 	"\asession\x18\x01 \x01(\v2\x13.statestore.SessionR\asession\"G\n" +
 	"\x14ListSessionsResponse\x12/\n" +
-	"\bsessions\x18\x01 \x03(\v2\x13.statestore.SessionR\bsessions2\x88\x04\n" +
+	"\bsessions\x18\x01 \x03(\v2\x13.statestore.SessionR\bsessions\"\xa8\x01\n" +
+	"!CreateSessionWithEmbeddingRequest\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x1b\n" +
+	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12-\n" +
+	"\x05state\x18\x03 \x01(\v2\x17.google.protobuf.StructR\x05state\x12\x1c\n" +
+	"\tembedding\x18\x04 \x03(\x02R\tembedding\"z\n" +
+	"\x1cSearchSimilarSessionsRequest\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12'\n" +
+	"\x0fquery_embedding\x18\x02 \x03(\x02R\x0equeryEmbedding\x12\x14\n" +
+	"\x05limit\x18\x03 \x01(\x05R\x05limit\"P\n" +
+	"\x1dSearchSimilarSessionsResponse\x12/\n" +
+	"\bsessions\x18\x01 \x03(\v2\x13.statestore.SessionR\bsessions2\xe0\x05\n" +
 	"\x11StateStoreService\x12N\n" +
 	"\rCreateSession\x12 .statestore.CreateSessionRequest\x1a\x1b.statestore.SessionResponse\x12H\n" +
 	"\n" +
@@ -615,7 +798,9 @@ const file_statestore_statestore_proto_rawDesc = "" +
 	"\x14ListSessionsByTenant\x12'.statestore.ListSessionsByTenantRequest\x1a .statestore.ListSessionsResponse\x12N\n" +
 	"\rUpdateSession\x12 .statestore.UpdateSessionRequest\x1a\x1b.statestore.SessionResponse\x12T\n" +
 	"\rDeleteSession\x12 .statestore.DeleteSessionRequest\x1a!.statestore.DeleteSessionResponse\x12P\n" +
-	"\x0eGetSessionAsOf\x12!.statestore.GetSessionAsOfRequest\x1a\x1b.statestore.SessionResponseB5Z3github.com/Henildiyora/nexus/internal/pb/statestoreb\x06proto3"
+	"\x0eGetSessionAsOf\x12!.statestore.GetSessionAsOfRequest\x1a\x1b.statestore.SessionResponse\x12h\n" +
+	"\x1aCreateSessionWithEmbedding\x12-.statestore.CreateSessionWithEmbeddingRequest\x1a\x1b.statestore.SessionResponse\x12l\n" +
+	"\x15SearchSimilarSessions\x12(.statestore.SearchSimilarSessionsRequest\x1a).statestore.SearchSimilarSessionsResponseB5Z3github.com/Henildiyora/nexus/internal/pb/statestoreb\x06proto3"
 
 var (
 	file_statestore_statestore_proto_rawDescOnce sync.Once
@@ -629,46 +814,55 @@ func file_statestore_statestore_proto_rawDescGZIP() []byte {
 	return file_statestore_statestore_proto_rawDescData
 }
 
-var file_statestore_statestore_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_statestore_statestore_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_statestore_statestore_proto_goTypes = []any{
-	(*CreateSessionRequest)(nil),        // 0: statestore.CreateSessionRequest
-	(*GetSessionRequest)(nil),           // 1: statestore.GetSessionRequest
-	(*ListSessionsByTenantRequest)(nil), // 2: statestore.ListSessionsByTenantRequest
-	(*UpdateSessionRequest)(nil),        // 3: statestore.UpdateSessionRequest
-	(*DeleteSessionRequest)(nil),        // 4: statestore.DeleteSessionRequest
-	(*DeleteSessionResponse)(nil),       // 5: statestore.DeleteSessionResponse
-	(*GetSessionAsOfRequest)(nil),       // 6: statestore.GetSessionAsOfRequest
-	(*Session)(nil),                     // 7: statestore.Session
-	(*SessionResponse)(nil),             // 8: statestore.SessionResponse
-	(*ListSessionsResponse)(nil),        // 9: statestore.ListSessionsResponse
-	(*structpb.Struct)(nil),             // 10: google.protobuf.Struct
-	(*timestamppb.Timestamp)(nil),       // 11: google.protobuf.Timestamp
+	(*CreateSessionRequest)(nil),              // 0: statestore.CreateSessionRequest
+	(*GetSessionRequest)(nil),                 // 1: statestore.GetSessionRequest
+	(*ListSessionsByTenantRequest)(nil),       // 2: statestore.ListSessionsByTenantRequest
+	(*UpdateSessionRequest)(nil),              // 3: statestore.UpdateSessionRequest
+	(*DeleteSessionRequest)(nil),              // 4: statestore.DeleteSessionRequest
+	(*DeleteSessionResponse)(nil),             // 5: statestore.DeleteSessionResponse
+	(*GetSessionAsOfRequest)(nil),             // 6: statestore.GetSessionAsOfRequest
+	(*Session)(nil),                           // 7: statestore.Session
+	(*SessionResponse)(nil),                   // 8: statestore.SessionResponse
+	(*ListSessionsResponse)(nil),              // 9: statestore.ListSessionsResponse
+	(*CreateSessionWithEmbeddingRequest)(nil), // 10: statestore.CreateSessionWithEmbeddingRequest
+	(*SearchSimilarSessionsRequest)(nil),      // 11: statestore.SearchSimilarSessionsRequest
+	(*SearchSimilarSessionsResponse)(nil),     // 12: statestore.SearchSimilarSessionsResponse
+	(*structpb.Struct)(nil),                   // 13: google.protobuf.Struct
+	(*timestamppb.Timestamp)(nil),             // 14: google.protobuf.Timestamp
 }
 var file_statestore_statestore_proto_depIdxs = []int32{
-	10, // 0: statestore.CreateSessionRequest.state:type_name -> google.protobuf.Struct
-	10, // 1: statestore.UpdateSessionRequest.state:type_name -> google.protobuf.Struct
-	10, // 2: statestore.Session.state:type_name -> google.protobuf.Struct
-	11, // 3: statestore.Session.created_at:type_name -> google.protobuf.Timestamp
-	11, // 4: statestore.Session.updated_at:type_name -> google.protobuf.Timestamp
+	13, // 0: statestore.CreateSessionRequest.state:type_name -> google.protobuf.Struct
+	13, // 1: statestore.UpdateSessionRequest.state:type_name -> google.protobuf.Struct
+	13, // 2: statestore.Session.state:type_name -> google.protobuf.Struct
+	14, // 3: statestore.Session.created_at:type_name -> google.protobuf.Timestamp
+	14, // 4: statestore.Session.updated_at:type_name -> google.protobuf.Timestamp
 	7,  // 5: statestore.SessionResponse.session:type_name -> statestore.Session
 	7,  // 6: statestore.ListSessionsResponse.sessions:type_name -> statestore.Session
-	0,  // 7: statestore.StateStoreService.CreateSession:input_type -> statestore.CreateSessionRequest
-	1,  // 8: statestore.StateStoreService.GetSession:input_type -> statestore.GetSessionRequest
-	2,  // 9: statestore.StateStoreService.ListSessionsByTenant:input_type -> statestore.ListSessionsByTenantRequest
-	3,  // 10: statestore.StateStoreService.UpdateSession:input_type -> statestore.UpdateSessionRequest
-	4,  // 11: statestore.StateStoreService.DeleteSession:input_type -> statestore.DeleteSessionRequest
-	6,  // 12: statestore.StateStoreService.GetSessionAsOf:input_type -> statestore.GetSessionAsOfRequest
-	8,  // 13: statestore.StateStoreService.CreateSession:output_type -> statestore.SessionResponse
-	8,  // 14: statestore.StateStoreService.GetSession:output_type -> statestore.SessionResponse
-	9,  // 15: statestore.StateStoreService.ListSessionsByTenant:output_type -> statestore.ListSessionsResponse
-	8,  // 16: statestore.StateStoreService.UpdateSession:output_type -> statestore.SessionResponse
-	5,  // 17: statestore.StateStoreService.DeleteSession:output_type -> statestore.DeleteSessionResponse
-	8,  // 18: statestore.StateStoreService.GetSessionAsOf:output_type -> statestore.SessionResponse
-	13, // [13:19] is the sub-list for method output_type
-	7,  // [7:13] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	13, // 7: statestore.CreateSessionWithEmbeddingRequest.state:type_name -> google.protobuf.Struct
+	7,  // 8: statestore.SearchSimilarSessionsResponse.sessions:type_name -> statestore.Session
+	0,  // 9: statestore.StateStoreService.CreateSession:input_type -> statestore.CreateSessionRequest
+	1,  // 10: statestore.StateStoreService.GetSession:input_type -> statestore.GetSessionRequest
+	2,  // 11: statestore.StateStoreService.ListSessionsByTenant:input_type -> statestore.ListSessionsByTenantRequest
+	3,  // 12: statestore.StateStoreService.UpdateSession:input_type -> statestore.UpdateSessionRequest
+	4,  // 13: statestore.StateStoreService.DeleteSession:input_type -> statestore.DeleteSessionRequest
+	6,  // 14: statestore.StateStoreService.GetSessionAsOf:input_type -> statestore.GetSessionAsOfRequest
+	10, // 15: statestore.StateStoreService.CreateSessionWithEmbedding:input_type -> statestore.CreateSessionWithEmbeddingRequest
+	11, // 16: statestore.StateStoreService.SearchSimilarSessions:input_type -> statestore.SearchSimilarSessionsRequest
+	8,  // 17: statestore.StateStoreService.CreateSession:output_type -> statestore.SessionResponse
+	8,  // 18: statestore.StateStoreService.GetSession:output_type -> statestore.SessionResponse
+	9,  // 19: statestore.StateStoreService.ListSessionsByTenant:output_type -> statestore.ListSessionsResponse
+	8,  // 20: statestore.StateStoreService.UpdateSession:output_type -> statestore.SessionResponse
+	5,  // 21: statestore.StateStoreService.DeleteSession:output_type -> statestore.DeleteSessionResponse
+	8,  // 22: statestore.StateStoreService.GetSessionAsOf:output_type -> statestore.SessionResponse
+	8,  // 23: statestore.StateStoreService.CreateSessionWithEmbedding:output_type -> statestore.SessionResponse
+	12, // 24: statestore.StateStoreService.SearchSimilarSessions:output_type -> statestore.SearchSimilarSessionsResponse
+	17, // [17:25] is the sub-list for method output_type
+	9,  // [9:17] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_statestore_statestore_proto_init() }
@@ -682,7 +876,7 @@ func file_statestore_statestore_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_statestore_statestore_proto_rawDesc), len(file_statestore_statestore_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

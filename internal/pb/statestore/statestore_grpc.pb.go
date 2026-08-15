@@ -19,12 +19,14 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	StateStoreService_CreateSession_FullMethodName        = "/statestore.StateStoreService/CreateSession"
-	StateStoreService_GetSession_FullMethodName           = "/statestore.StateStoreService/GetSession"
-	StateStoreService_ListSessionsByTenant_FullMethodName = "/statestore.StateStoreService/ListSessionsByTenant"
-	StateStoreService_UpdateSession_FullMethodName        = "/statestore.StateStoreService/UpdateSession"
-	StateStoreService_DeleteSession_FullMethodName        = "/statestore.StateStoreService/DeleteSession"
-	StateStoreService_GetSessionAsOf_FullMethodName       = "/statestore.StateStoreService/GetSessionAsOf"
+	StateStoreService_CreateSession_FullMethodName              = "/statestore.StateStoreService/CreateSession"
+	StateStoreService_GetSession_FullMethodName                 = "/statestore.StateStoreService/GetSession"
+	StateStoreService_ListSessionsByTenant_FullMethodName       = "/statestore.StateStoreService/ListSessionsByTenant"
+	StateStoreService_UpdateSession_FullMethodName              = "/statestore.StateStoreService/UpdateSession"
+	StateStoreService_DeleteSession_FullMethodName              = "/statestore.StateStoreService/DeleteSession"
+	StateStoreService_GetSessionAsOf_FullMethodName             = "/statestore.StateStoreService/GetSessionAsOf"
+	StateStoreService_CreateSessionWithEmbedding_FullMethodName = "/statestore.StateStoreService/CreateSessionWithEmbedding"
+	StateStoreService_SearchSimilarSessions_FullMethodName      = "/statestore.StateStoreService/SearchSimilarSessions"
 )
 
 // StateStoreServiceClient is the client API for StateStoreService service.
@@ -40,6 +42,8 @@ type StateStoreServiceClient interface {
 	UpdateSession(ctx context.Context, in *UpdateSessionRequest, opts ...grpc.CallOption) (*SessionResponse, error)
 	DeleteSession(ctx context.Context, in *DeleteSessionRequest, opts ...grpc.CallOption) (*DeleteSessionResponse, error)
 	GetSessionAsOf(ctx context.Context, in *GetSessionAsOfRequest, opts ...grpc.CallOption) (*SessionResponse, error)
+	CreateSessionWithEmbedding(ctx context.Context, in *CreateSessionWithEmbeddingRequest, opts ...grpc.CallOption) (*SessionResponse, error)
+	SearchSimilarSessions(ctx context.Context, in *SearchSimilarSessionsRequest, opts ...grpc.CallOption) (*SearchSimilarSessionsResponse, error)
 }
 
 type stateStoreServiceClient struct {
@@ -110,6 +114,26 @@ func (c *stateStoreServiceClient) GetSessionAsOf(ctx context.Context, in *GetSes
 	return out, nil
 }
 
+func (c *stateStoreServiceClient) CreateSessionWithEmbedding(ctx context.Context, in *CreateSessionWithEmbeddingRequest, opts ...grpc.CallOption) (*SessionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SessionResponse)
+	err := c.cc.Invoke(ctx, StateStoreService_CreateSessionWithEmbedding_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *stateStoreServiceClient) SearchSimilarSessions(ctx context.Context, in *SearchSimilarSessionsRequest, opts ...grpc.CallOption) (*SearchSimilarSessionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SearchSimilarSessionsResponse)
+	err := c.cc.Invoke(ctx, StateStoreService_SearchSimilarSessions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // StateStoreServiceServer is the server API for StateStoreService service.
 // All implementations must embed UnimplementedStateStoreServiceServer
 // for forward compatibility.
@@ -123,6 +147,8 @@ type StateStoreServiceServer interface {
 	UpdateSession(context.Context, *UpdateSessionRequest) (*SessionResponse, error)
 	DeleteSession(context.Context, *DeleteSessionRequest) (*DeleteSessionResponse, error)
 	GetSessionAsOf(context.Context, *GetSessionAsOfRequest) (*SessionResponse, error)
+	CreateSessionWithEmbedding(context.Context, *CreateSessionWithEmbeddingRequest) (*SessionResponse, error)
+	SearchSimilarSessions(context.Context, *SearchSimilarSessionsRequest) (*SearchSimilarSessionsResponse, error)
 	mustEmbedUnimplementedStateStoreServiceServer()
 }
 
@@ -150,6 +176,12 @@ func (UnimplementedStateStoreServiceServer) DeleteSession(context.Context, *Dele
 }
 func (UnimplementedStateStoreServiceServer) GetSessionAsOf(context.Context, *GetSessionAsOfRequest) (*SessionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetSessionAsOf not implemented")
+}
+func (UnimplementedStateStoreServiceServer) CreateSessionWithEmbedding(context.Context, *CreateSessionWithEmbeddingRequest) (*SessionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateSessionWithEmbedding not implemented")
+}
+func (UnimplementedStateStoreServiceServer) SearchSimilarSessions(context.Context, *SearchSimilarSessionsRequest) (*SearchSimilarSessionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SearchSimilarSessions not implemented")
 }
 func (UnimplementedStateStoreServiceServer) mustEmbedUnimplementedStateStoreServiceServer() {}
 func (UnimplementedStateStoreServiceServer) testEmbeddedByValue()                           {}
@@ -280,6 +312,42 @@ func _StateStoreService_GetSessionAsOf_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _StateStoreService_CreateSessionWithEmbedding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateSessionWithEmbeddingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StateStoreServiceServer).CreateSessionWithEmbedding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: StateStoreService_CreateSessionWithEmbedding_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StateStoreServiceServer).CreateSessionWithEmbedding(ctx, req.(*CreateSessionWithEmbeddingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _StateStoreService_SearchSimilarSessions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SearchSimilarSessionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(StateStoreServiceServer).SearchSimilarSessions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: StateStoreService_SearchSimilarSessions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(StateStoreServiceServer).SearchSimilarSessions(ctx, req.(*SearchSimilarSessionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // StateStoreService_ServiceDesc is the grpc.ServiceDesc for StateStoreService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -310,6 +378,14 @@ var StateStoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetSessionAsOf",
 			Handler:    _StateStoreService_GetSessionAsOf_Handler,
+		},
+		{
+			MethodName: "CreateSessionWithEmbedding",
+			Handler:    _StateStoreService_CreateSessionWithEmbedding_Handler,
+		},
+		{
+			MethodName: "SearchSimilarSessions",
+			Handler:    _StateStoreService_SearchSimilarSessions_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

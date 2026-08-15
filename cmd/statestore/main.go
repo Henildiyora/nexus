@@ -54,6 +54,11 @@ func main() {
 	}
 	fmt.Println("Application role (nexus_app) ready.")
 
+	if err := db.SetupVectorSearch(ctx, adminPool); err != nil {
+		log.Fatalf("Vector search setup failed: %v\n", err)
+	}
+	fmt.Println("Vector search enabled (tenant-partitioned).")
+
 	adminPool.Close() // done with admin privileges — close it, don't keep it around
 
 	// --- App pool: this is what the gRPC server actually uses for all traffic ---

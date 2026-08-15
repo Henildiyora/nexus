@@ -178,3 +178,49 @@ func (s *StateStoreServer) GetSessionAsOf(ctx context.Context, req *statestore.G
 
 	return &statestore.SessionResponse{Session: protoSession}, nil
 }
+
+func (s *StateStoreServer) CreateSessionWithEmbedding(ctx context.Context, req *statestore.CreateSessionWithEmbeddingRequest) (*statestore.SessionResponse, error) {
+	stateMap := req.State.AsMap()
+
+	// req.Embedding comes over the wire as []float32 already (protobuf's
+	// `repeated float` maps directly to a Go float32 slice — no conversion needed)
+	newID, err := db.InsertSessionWithEmbedding(ctx, s.Pool, req.AgentId, req.TenantId, stateMap, req.Embedding)
+	if err != nil {
+		return nil, fmt.Errorf("create session with embedding failed: %w", err)
+	}
+
+	session, err := db.GetSession(ctx, s.Pool, newID, req.TenantId)
+	if err != nil {
+		return nil, fmt.Errorf("fetch after create failed: %w", err)
+	}
+
+	protoSession, err := toProtoSession(session)
+	if err != nil {
+		return nil, err
+	}
+
+	return &statestore.SessionResponse{Session: protoSession}, nil
+}
+
+func (s *StateStoreServer) SearchSimilarSessions(ctx context.Context, req *statestore.SearchSimilarSessionsRequest) (*statestore.SearchSimilarSessionsResponse, error) {
+	limit := int(req.Limit)
+	if limit <= 0 {
+		limit = 5 // sensible default if caller doesn't specify
+	}
+
+	sessions, err := db.SearchSimilarSessions(ctx, s.Pool, req.TenantId, req.QueryEmbedding, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search similar sessions failed: %w", err)
+	}
+
+	protoSessions := make([]*statestore.Session, 0, len(sessions))
+	for _, sess := range sessions {
+		ps, err := toProtoSession(&sess)
+		if err != nil {
+			return nil, err
+		}
+		protoSessions = append(protoSessions, ps)
+	}
+
+	return &statestore.SearchSimilarSessionsResponse{Sessions: protoSessions}, nil
+}
