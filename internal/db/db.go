@@ -25,7 +25,19 @@ type AgentSession struct {
 }
 
 func ConnectDB(ctx context.Context, connString string) (*pgxpool.Pool, error) {
-	pool, err := pgxpool.New(ctx, connString)
+	poolConfig, err := pgxpool.ParseConfig(connString)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse connection string: %w", err)
+	}
+
+	// Tune pool size for concurrent load. Defaults are conservative (based
+	// on CPU core count), which under-provisions for I/O-bound workloads
+	// like ours where connections spend most of their time waiting on
+	// network round trips to CockroachDB, not doing local CPU work.
+	poolConfig.MaxConns = 20
+	poolConfig.MinConns = 5
+
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create connection pool: %w", err)
 	}
@@ -477,7 +489,7 @@ func SetupVectorSearch(ctx context.Context, pool *pgxpool.Pool) error {
 				continue
 			}
 
-			return fmt.Errorf("Vector search setup failed on statement %q: %w")
+			return fmt.Errorf("Vector search setup failed on statement %q: %w", s.sql, err)
 		}
 	}
 
