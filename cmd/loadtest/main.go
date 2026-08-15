@@ -90,6 +90,53 @@ func main() {
 	close(resultsChan)
 	totalDuration := time.Since(startTime)
 
+	// --- Phase 2: repeated reads of the SAME sessions, to test cache effectiveness ---
+	fmt.Println("\n=== Read Load Test (cache effectiveness) ===")
+
+	// Pick one real session ID per tenant from what we just created
+	var readDurations []time.Duration
+	var readMu sync.Mutex
+	var readWg sync.WaitGroup
+
+	for tenantID, ids := range sessionsByTenant {
+		if len(ids) == 0 {
+			continue
+		}
+		sessionID := ids[0] // reuse the SAME session repeatedly — this is what caching optimizes for
+
+		readWg.Add(1)
+		go func(tenantID, sessionID string) {
+			defer readWg.Done()
+			for i := 0; i < 20; i++ { // hit the same session 20 times per tenant
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				start := time.Now()
+				_, err := client.GetSession(ctx, &statestorepb.GetSessionRequest{
+					Id:       sessionID,
+					TenantId: tenantID,
+				})
+				dur := time.Since(start)
+				cancel()
+
+				if err == nil {
+					readMu.Lock()
+					readDurations = append(readDurations, dur)
+					readMu.Unlock()
+				}
+			}
+		}(tenantID, sessionID)
+	}
+
+	readWg.Wait()
+	sort.Slice(readDurations, func(i, j int) bool { return readDurations[i] < readDurations[j] })
+
+	if len(readDurations) > 0 {
+		fmt.Printf("Read requests: %d\n", len(readDurations))
+		fmt.Printf("Read latency p50: %v\n", percentile(readDurations, 50))
+		fmt.Printf("Read latency p95: %v\n", percentile(readDurations, 95))
+		fmt.Printf("Read latency p99: %v\n", percentile(readDurations, 99))
+		fmt.Printf("Read latency max: %v\n", readDurations[len(readDurations)-1])
+	}
+
 	// --- Collect and analyze results ---
 	var durations []time.Duration
 	errorCount := 0

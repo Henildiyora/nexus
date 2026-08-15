@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 
+	"github.com/Henildiyora/nexus/internal/cache"
 	"github.com/Henildiyora/nexus/internal/db"
 	statestorepb "github.com/Henildiyora/nexus/internal/pb/statestore"
 	"github.com/Henildiyora/nexus/internal/server"
@@ -22,6 +23,16 @@ func main() {
 	adminConnString := os.Getenv("DATABASE_URL_ADMIN")
 	appConnString := os.Getenv("DATABASE_URL_APP")
 	appPassword := os.Getenv("NEXUS_APP_PASSWORD")
+	redisAddr := os.Getenv("REDIS_ADDR")
+
+	if redisAddr == "" {
+		redisAddr = "localhost:6379"
+	}
+	rdb, err := cache.NewCache(redisAddr)
+	if err != nil {
+		log.Fatalf("Redis connection failed: %v\n", err)
+	}
+	fmt.Println("Connected to Redis cache")
 
 	if adminConnString == "" || appConnString == "" || appPassword == "" {
 		log.Fatal("missing one of DATABASE_URL_ADMIN, DATABASE_URL_APP, NEXUS_APP_PASSWORD")
@@ -75,7 +86,7 @@ func main() {
 
 	// --- Build the gRPC server using the APP pool, not admin ---
 	grpcServer := grpc.NewServer()
-	stateStoreServer := server.NewStateStoreServer(appPool)
+	stateStoreServer := server.NewStateStoreServer(appPool, rdb)
 	statestorepb.RegisterStateStoreServiceServer(grpcServer, stateStoreServer)
 
 	port := ":50051"

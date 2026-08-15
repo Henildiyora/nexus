@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Henildiyora/nexus/internal/cache"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -103,7 +104,20 @@ func InsertSession(ctx context.Context, pool *pgxpool.Pool, agentID string, tena
 // GetSession now relies on RLS as the real guarantee — the WHERE tenant_id
 // clause stays as defense-in-depth (belt and suspenders), but even without
 // it, RLS would block cross-tenant rows at the database level.
-func GetSession(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenantID string) (*AgentSession, error) {
+func GetSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string) (*AgentSession, error) {
+	// cache hit
+	if cached, hit := rdb.Get(ctx, tenantID, id.String()); hit {
+		var s AgentSession
+		if err := json.Unmarshal(cached, &s); err == nil {
+			fmt.Println("CACHE HIT") // temporary debug line
+			return &s, nil
+		}
+		fmt.Println("CACHE HIT BUT UNMARSHAL FAILED:") // temporary debug line
+	} else {
+		fmt.Println("CACHE MISS") // temporary debug line
+	}
+
+	// cache miss
 	var s AgentSession
 	var stateJSON []byte
 
@@ -123,6 +137,12 @@ func GetSession(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenantID 
 
 	if err := json.Unmarshal(stateJSON, &s.State); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal state: %w", err)
+	}
+
+	// Populate cache with the REAL, fully-populated session, AFTER
+	// the DB query succeeds
+	if err := rdb.Set(ctx, tenantID, id.String(), s); err != nil {
+		// best-effort — log conceptually, don't fail the request
 	}
 
 	return &s, nil
@@ -232,7 +252,7 @@ func ListSessionsByAgent(ctx context.Context, pool *pgxpool.Pool, tenantID strin
 // UpdateSession overwrites the state blob for an existing session and
 // bumps updated_at. Notice created_at is untouched — we only SET the
 // columns that should actually change.
-func UpdateSession(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenantID string, newState map[string]interface{}) error {
+func UpdateSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string, newState map[string]interface{}) error {
 	stateJSON, err := json.Marshal(newState)
 	if err != nil {
 		return fmt.Errorf("failed to marshal state: %w", err)
@@ -267,12 +287,18 @@ func UpdateSession(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenant
 		return fmt.Errorf("no session found with id=%s for tenant=%s", id, tenantID)
 	}
 
+	// CRITICAL: invalidate the stale cache entry. If we didn't do this,
+	// the next GetSession would return the OLD state from cache for up
+	// to 60 seconds after a successful update — a real correctness bug,
+	// not just a performance issue.
+	_ = rdb.Delete(ctx, tenantID, id.String())
+
 	return nil
 }
 
 // DeleteSession hard-deletes a session row. Tenant-scoped like everything else,
 // now running inside the tenant transaction context so RLS enforces it too.
-func DeleteSession(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenantID string) error {
+func DeleteSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string) error {
 	var rowsAffected int64
 
 	err := WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
@@ -294,6 +320,10 @@ func DeleteSession(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenant
 	if rowsAffected == 0 {
 		return fmt.Errorf("no session found with id=%s for tenant=%s", id, tenantID)
 	}
+
+	// a deleted row must not keep
+	// serving from cache
+	_ = rdb.Delete(ctx, tenantID, id.String())
 
 	return nil
 }

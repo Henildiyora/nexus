@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 
+	"github.com/Henildiyora/nexus/internal/cache"
 	"github.com/Henildiyora/nexus/internal/db"
 	"github.com/Henildiyora/nexus/internal/pb/statestore"
 	"github.com/google/uuid"
@@ -18,12 +19,13 @@ import (
 type StateStoreServer struct {
 	statestore.UnimplementedStateStoreServiceServer // embedding this gives forwared - cpmpact safety -
 	// if add new RPC methods to the .proto later, old servers won't fail to compile
-	Pool *pgxpool.Pool
+	Pool  *pgxpool.Pool
+	Cache *cache.Cache
 }
 
 // NewStateStoreServer is a constructure - standerd Go pattern instead of exporting the struct raw.
-func NewStateStoreServer(pool *pgxpool.Pool) *StateStoreServer {
-	return &StateStoreServer{Pool: pool}
+func NewStateStoreServer(pool *pgxpool.Pool, rdb *cache.Cache) *StateStoreServer {
+	return &StateStoreServer{Pool: pool, Cache: rdb}
 }
 
 // Helper: convert Go db.AgentSession -> protobuf Session message
@@ -58,7 +60,7 @@ func (s *StateStoreServer) CreateSession(ctx context.Context, req *statestore.Cr
 	}
 
 	// Featch it back, return the full row (with timestemps, etc.)
-	session, err := db.GetSession(ctx, s.Pool, newID, req.TenantId)
+	session, err := db.GetSession(ctx, s.Pool, s.Cache, newID, req.TenantId)
 	if err != nil {
 		return nil, fmt.Errorf("fetch after create failed: %w", err)
 	}
@@ -77,7 +79,7 @@ func (s *StateStoreServer) GetSession(ctx context.Context, req *statestore.GetSe
 		return nil, fmt.Errorf("invalid session id: %w", err)
 	}
 
-	session, err := db.GetSession(ctx, s.Pool, id, req.TenantId)
+	session, err := db.GetSession(ctx, s.Pool, s.Cache, id, req.TenantId)
 	if err != nil {
 		return nil, fmt.Errorf("get session failed: %w", err)
 	}
@@ -116,12 +118,12 @@ func (s *StateStoreServer) UpdateSession(ctx context.Context, req *statestore.Up
 
 	stateMap := req.State.AsMap()
 
-	if err := db.UpdateSession(ctx, s.Pool, id, req.TenantId, stateMap); err != nil {
+	if err := db.UpdateSession(ctx, s.Pool, s.Cache, id, req.TenantId, stateMap); err != nil {
 		return nil, fmt.Errorf("update session failed: %w", err)
 	}
 
 	// Featch fresh copy to return the updated row (with new updated_at)
-	session, err := db.GetSession(ctx, s.Pool, id, req.TenantId)
+	session, err := db.GetSession(ctx, s.Pool, s.Cache, id, req.TenantId)
 	if err != nil {
 		return nil, fmt.Errorf("fetch after update failed: %w", err)
 	}
@@ -140,7 +142,7 @@ func (s *StateStoreServer) DeleteSession(ctx context.Context, req *statestore.De
 		return nil, fmt.Errorf("invalid session id: %w", err)
 	}
 
-	if err := db.DeleteSession(ctx, s.Pool, id, req.TenantId); err != nil {
+	if err := db.DeleteSession(ctx, s.Pool, s.Cache, id, req.TenantId); err != nil {
 		return nil, fmt.Errorf("delete session failed: %w", err)
 	}
 
@@ -189,7 +191,7 @@ func (s *StateStoreServer) CreateSessionWithEmbedding(ctx context.Context, req *
 		return nil, fmt.Errorf("create session with embedding failed: %w", err)
 	}
 
-	session, err := db.GetSession(ctx, s.Pool, newID, req.TenantId)
+	session, err := db.GetSession(ctx, s.Pool, s.Cache, newID, req.TenantId)
 	if err != nil {
 		return nil, fmt.Errorf("fetch after create failed: %w", err)
 	}
