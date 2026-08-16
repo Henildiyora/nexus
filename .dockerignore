@@ -1,0 +1,4 @@
+.env
+mcp_server/
+.git/
+*.md

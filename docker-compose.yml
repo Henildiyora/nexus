@@ -1,0 +1,44 @@
+services:
+
+  redis:
+      image: redis:latest
+      ports:
+        - "6379:6379"
+
+  statestore:
+    build: .
+    ports:
+      - "50051:50051"
+      - "2112:2112"
+    environment:
+      - DATABASE_URL_ADMIN=${DATABASE_URL_ADMIN}
+      - DATABASE_URL_APP=${DATABASE_URL_APP}
+      - NEXUS_APP_PASSWORD=${NEXUS_APP_PASSWORD}
+      # Inside Compose's network, containers reach each other by service
+      # name — "redis", not "localhost". This is the same principle as
+      # Grafana reaching Prometheus via "prometheus:9090" earlier.
+      - REDIS_ADDR=redis:6379
+    depends_on:
+      - redis
+
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    # Prometheus needs to reach your Go app's /metrics endpoint. Since your
+    # Go app runs on your HOST machine (not in Docker yet), we use
+    # "host.docker.internal" — a special DNS name Docker provides that
+    # resolves to your actual machine from inside a container.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    depends_on:
+      - prometheus

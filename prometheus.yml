@@ -1,0 +1,7 @@
+global:
+  scrape_interval: 5s # how often Prometheus pulls fresh data from your app
+
+scrape_configs:
+  - job_name: 'nexus-statestore'
+    static_configs:
+      - targets: ['statestore:2112'] # your Go app's /metrics port
