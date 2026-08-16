@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Henildiyora/nexus/internal/cache"
+	"github.com/Henildiyora/nexus/internal/metrics"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -109,12 +110,9 @@ func GetSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uu
 	if cached, hit := rdb.Get(ctx, tenantID, id.String()); hit {
 		var s AgentSession
 		if err := json.Unmarshal(cached, &s); err == nil {
-			fmt.Println("CACHE HIT") // temporary debug line
+			metrics.CacheHits.Inc()
 			return &s, nil
 		}
-		fmt.Println("CACHE HIT BUT UNMARSHAL FAILED:") // temporary debug line
-	} else {
-		fmt.Println("CACHE MISS") // temporary debug line
 	}
 
 	// cache miss

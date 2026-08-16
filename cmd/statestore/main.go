@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"os"
 
 	"github.com/Henildiyora/nexus/internal/cache"
@@ -12,6 +13,7 @@ import (
 	statestorepb "github.com/Henildiyora/nexus/internal/pb/statestore"
 	"github.com/Henildiyora/nexus/internal/server"
 	"github.com/joho/godotenv"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
 )
 
@@ -84,8 +86,18 @@ func main() {
 	}
 	fmt.Println("Connected to CockroachDB (app role) successfully!")
 
-	// --- Build the gRPC server using the APP pool, not admin ---
-	grpcServer := grpc.NewServer()
+	go func() {
+		http.Handle("/metrics", promhttp.Handler())
+		fmt.Println("Metrics endpoint listening on :2112/metrics")
+		if err := http.ListenAndServe(":2112", nil); err != nil {
+			log.Printf("metrics server error: %v", err)
+		}
+	}()
+
+	// Build the gRPC server using the APP pool, not admin
+	grpcServer := grpc.NewServer(
+		grpc.UnaryInterceptor(server.MetricsInterceptor),
+	)
 	stateStoreServer := server.NewStateStoreServer(appPool, rdb)
 	statestorepb.RegisterStateStoreServiceServer(grpcServer, stateStoreServer)
 
