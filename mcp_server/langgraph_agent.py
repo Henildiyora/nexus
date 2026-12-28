@@ -1,62 +1,71 @@
+"""Minimal LangGraph agent that persists conversation memory in Nexus via gRPC.
+
+Requires NEXUS_API_KEY in the environment; the server determines the tenant from
+that key.
+"""
+
+import os
+from typing import TypedDict
+
 import grpc
-from typing import TypedDict, Annotated
-from langgraph.graph import StateGraph, END
-
-
-from statestore import statestore_pb2,statestore_pb2_grpc
 from google.protobuf.struct_pb2 import Struct
+from langgraph.graph import END, StateGraph
+
+from statestore import statestore_pb2, statestore_pb2_grpc
 
 
-GRPC_TARGET = "localhost:50051"
+GRPC_TARGET = os.environ.get("NEXUS_GRPC_TARGET", "localhost:50051")
+
 
 def get_grpc_stub():
+    """Create a gRPC client stub connected to the Nexus state store."""
     channel = grpc.insecure_channel(GRPC_TARGET)
     return statestore_pb2_grpc.StateStoreServiceStub(channel)
 
 
-# LangGraph state definition
-# This is LangGraph's core concept: a shared, typed state object that flows
-# through every node in the graph. Each node reads from and writes to this
+def get_auth_metadata() -> list[tuple[str, str]]:
+    """Build gRPC bearer auth metadata from NEXUS_API_KEY."""
+    api_key = os.environ.get("NEXUS_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError(
+            "NEXUS_API_KEY environment variable is required to call Nexus."
+        )
+    return [("authorization", f"bearer {api_key}")]
+
+
 class AgentState(TypedDict):
-    tenant_id: str
     agent_id: str
     user_input: str
     memory_context: str
     response: str
 
-# Node 1: Load relevent memory from nexus before responding
+
 def load_memory(state: AgentState) -> AgentState:
+    """Load recent memories for this agent from Nexus before responding."""
     stub = get_grpc_stub()
 
-    response = stub.ListSessionsByTenant(statestore_pb2.ListSessionsByTenantRequest(
-        tenant_id=state["tenant_id"],
-    ))
-
-    print(f"DEBUG: total sessions for tenant: {len(response.sessions)}")  # temp
-    print(f"DEBUG: agent_ids seen: {[s.agent_id for s in response.sessions]}")  # temp
+    response = stub.ListSessionsByTenant(
+        statestore_pb2.ListSessionsByTenantRequest(),
+        metadata=get_auth_metadata(),
+    )
 
     relevant = [s for s in response.sessions if s.agent_id == state["agent_id"]]
-    print(f"DEBUG: relevant sessions for {state['agent_id']}: {len(relevant)}")  # temp
-
     context_lines = [f"- {dict(s.state)}" for s in relevant[:5]]
     state["memory_context"] = "\n".join(context_lines) if context_lines else "No prior memory."
-
-    print(f"DEBUG: memory_context set to: {repr(state['memory_context'])}")  # temp
-
     return state
 
-# Node 2: "Respond" (simplified — no real LLM call here, just proves the flow) ---
+
 def generate_response(state: AgentState) -> AgentState:
-    """In a real agent, this node would call an LLM with memory_context as
-    part of the prompt. Here we just simulate that to prove the pipeline."""
+    """Simulate an LLM response using loaded memory context."""
     state["response"] = (
         f"[Agent {state['agent_id']}] Given past context:\n{state['memory_context']}\n"
         f"Responding to: {state['user_input']}"
     )
     return state
 
-# Node 3: Save this interaction back to Nexus as a new memory ---
+
 def save_memory(state: AgentState) -> AgentState:
+    """Persist this interaction back to Nexus as a new memory."""
     stub = get_grpc_stub()
 
     state_struct = Struct()
@@ -65,19 +74,17 @@ def save_memory(state: AgentState) -> AgentState:
         "response": state["response"],
     })
 
-    resp = stub.CreateSession(statestore_pb2.CreateSessionRequest(
-        agent_id=state["agent_id"],
-        tenant_id=state["tenant_id"],
-        state=state_struct,
-    ))
-    print(f"DEBUG: saved session id: {resp.session.id}")  # temp
-
+    resp = stub.CreateSession(
+        statestore_pb2.CreateSessionRequest(
+            agent_id=state["agent_id"],
+            state=state_struct,
+        ),
+        metadata=get_auth_metadata(),
+    )
+    print(f"Saved session id: {resp.session.id}")
     return state
 
 
-# Build the graph
-# This wiring — nodes + edges — is LangGraph's core API. Each add_node
-# registers a function as a step; add_edge defines the order they run in.
 graph = StateGraph(AgentState)
 graph.add_node("load_memory", load_memory)
 graph.add_node("generate_response", generate_response)
@@ -93,7 +100,6 @@ app = graph.compile()
 
 if __name__ == "__main__":
     result = app.invoke({
-        "tenant_id": "tenant-henil",
         "agent_id": "langgraph-agent-1",
         "user_input": "What did I work on yesterday?",
         "memory_context": "",
