@@ -37,11 +37,13 @@ type Cache struct {
 // Redis fails fast instead of blocking gRPC reads.
 func NewCache(addr string) (*Cache, error) {
 	rdb := redis.NewClient(&redis.Options{
-		Addr:         addr,
-		DialTimeout:  200 * time.Millisecond,
-		ReadTimeout:  200 * time.Millisecond,
-		WriteTimeout: 200 * time.Millisecond,
-		MaxRetries:   0,
+		Addr:                  addr,
+		DialTimeout:           200 * time.Millisecond,
+		ReadTimeout:           200 * time.Millisecond,
+		WriteTimeout:          200 * time.Millisecond,
+		DialerRetries:         1,
+		MaxRetries:            0,
+		ContextTimeoutEnabled: true,
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -71,7 +73,9 @@ func sessionKey(tenantID, id string) string {
 // nil/false on miss, invalidation marker, or Redis error. Non-Nil Redis errors
 // are logged so outages stay visible while reads fall back to CockroachDB.
 func (c *Cache) Get(ctx context.Context, tenantID, id string) ([]byte, bool) {
-	val, err := c.client.Get(ctx, sessionKey(tenantID, id)).Bytes()
+	opCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	val, err := c.client.Get(opCtx, sessionKey(tenantID, id)).Bytes()
 	if err != nil {
 		if !errors.Is(err, redis.Nil) {
 			log.Printf("redis GET failed (tenant=%s id=%s): %v", tenantID, id, err)
@@ -91,7 +95,9 @@ func (c *Cache) SetNX(ctx context.Context, tenantID, id string, value interface{
 	if err != nil {
 		return fmt.Errorf("failed to marshal for cache: %w", err)
 	}
-	if err := c.client.SetNX(ctx, sessionKey(tenantID, id), data, sessionTTL).Err(); err != nil {
+	opCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	if err := c.client.SetNX(opCtx, sessionKey(tenantID, id), data, sessionTTL).Err(); err != nil {
 		log.Printf("redis SETNX failed (tenant=%s id=%s): %v", tenantID, id, err)
 		return err
 	}
@@ -101,7 +107,9 @@ func (c *Cache) SetNX(ctx context.Context, tenantID, id string, value interface{
 // Invalidate replaces any cached entry with a short-lived marker so concurrent
 // readers using SetNX cannot restore stale data after an update or delete.
 func (c *Cache) Invalidate(ctx context.Context, tenantID, id string) error {
-	if err := c.client.Set(ctx, sessionKey(tenantID, id), invalidatedMarker, InvalidatedTTL).Err(); err != nil {
+	opCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	if err := c.client.Set(opCtx, sessionKey(tenantID, id), invalidatedMarker, InvalidatedTTL).Err(); err != nil {
 		log.Printf("redis INVALIDATE failed (tenant=%s id=%s): %v", tenantID, id, err)
 		return err
 	}
