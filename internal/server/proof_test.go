@@ -427,16 +427,19 @@ func TestProofCanaryDetectsWeakenedIsolation(t *testing.T) {
 		adminPool.Close()
 		t.Skipf("local CockroachDB unavailable: %v", err)
 	}
-	defer adminPool.Close()
 
 	canaryDB := "nexus_canary_" + uuid.NewString()[:8]
 	if _, err := adminPool.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s", canaryDB)); err != nil {
+		adminPool.Close()
 		t.Fatalf("create canary DB failed: %v", err)
 	}
 	t.Cleanup(func() {
+		defer adminPool.Close()
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, _ = adminPool.Exec(cleanCtx, fmt.Sprintf("DROP DATABASE IF EXISTS %s CASCADE", canaryDB))
+		if _, err := adminPool.Exec(cleanCtx, fmt.Sprintf("DROP DATABASE IF EXISTS %s CASCADE", canaryDB)); err != nil {
+			t.Errorf("drop canary DB %s failed: %v", canaryDB, err)
+		}
 	})
 
 	// Build a connection URL pointing only at the throwaway database.
