@@ -48,4 +48,12 @@ var (
 			Help: "Total number of requests that returned no rows likely due to RLS/tenant mismatch",
 		},
 	)
+
+	AuthRejected = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "nexus_auth_rejected_total",
+			Help: "Total number of gRPC requests rejected by API key authentication or tenant checks",
+		},
+		[]string{"reason"}, // missing_key | invalid_key | revoked_key | tenant_mismatch
+	)
 )

@@ -46,6 +46,9 @@ services:
       - NEXUS_APP_PASSWORD=${NEXUS_APP_PASSWORD:-}
       # Inside Compose's network, containers reach each other by service name.
       - REDIS_ADDR=${REDIS_ADDR:-redis:6379}
+      # How long valid API key hashes stay cached in memory before re-checking
+      # CockroachDB. Revoked keys can keep working until this TTL expires.
+      - API_KEY_CACHE_TTL=${API_KEY_CACHE_TTL:-30s}
     depends_on:
       cockroachdb:
         condition: service_healthy

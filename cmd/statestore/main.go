@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/Henildiyora/nexus/internal/cache"
 	"github.com/Henildiyora/nexus/internal/db"
 	statestorepb "github.com/Henildiyora/nexus/internal/pb/statestore"
 	"github.com/Henildiyora/nexus/internal/server"
+	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/auth"
 	"github.com/joho/godotenv"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"google.golang.org/grpc"
@@ -61,6 +63,9 @@ func main() {
 	if err := db.InitSchema(ctx, adminPool); err != nil {
 		log.Fatalf("Schema init failed: %v\n", err)
 	}
+	if err := db.InitAPIKeysSchema(ctx, adminPool); err != nil {
+		log.Fatalf("API keys schema init failed: %v\n", err)
+	}
 	fmt.Println("Schema ready.")
 
 	if err := db.SetupRowLevelSecurity(ctx, adminPool); err != nil {
@@ -100,9 +105,24 @@ func main() {
 		}
 	}()
 
-	// Build the gRPC server using the APP pool, not admin
+	keyCacheTTL := server.DefaultAPIKeyCacheTTL
+	if rawTTL := os.Getenv("API_KEY_CACHE_TTL"); rawTTL != "" {
+		parsed, err := time.ParseDuration(rawTTL)
+		if err != nil || parsed <= 0 {
+			log.Fatalf("invalid API_KEY_CACHE_TTL %q: expected a positive duration like 30s", rawTTL)
+		}
+		keyCacheTTL = parsed
+	}
+	authenticator := server.NewAuthenticator(appPool, keyCacheTTL)
+	fmt.Printf("API key auth enabled (in-memory cache TTL: %s).\n", keyCacheTTL)
+
+	// Build the gRPC server using the APP pool, not admin.
+	// MetricsInterceptor runs first so requests rejected by auth are counted too.
 	grpcServer := grpc.NewServer(
-		grpc.UnaryInterceptor(server.MetricsInterceptor),
+		grpc.ChainUnaryInterceptor(
+			server.MetricsInterceptor,
+			auth.UnaryServerInterceptor(authenticator.AuthFunc),
+		),
 	)
 	stateStoreServer := server.NewStateStoreServer(appPool, rdb)
 	statestorepb.RegisterStateStoreServiceServer(grpcServer, stateStoreServer)
