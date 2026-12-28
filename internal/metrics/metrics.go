@@ -56,4 +56,11 @@ var (
 		},
 		[]string{"reason"}, // missing_key | invalid_key | revoked_key | tenant_mismatch
 	)
+
+	TxRetries = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Name: "nexus_db_tx_retries_total",
+			Help: "Total number of CockroachDB transaction retry attempts performed by crdbpgxv5",
+		},
+	)
 )

@@ -12,6 +12,7 @@ import (
 
 	"github.com/Henildiyora/nexus/internal/cache"
 	"github.com/Henildiyora/nexus/internal/metrics"
+	"github.com/cockroachdb/cockroach-go/v2/crdb/crdbpgxv5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -199,6 +200,7 @@ func ListSessionsByTenant(ctx context.Context, pool *pgxpool.Pool, tenantID stri
 	var sessions []AgentSession // declared outside so it survives after the closure returns
 
 	err := WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+		sessions = sessions[:0] // reset on transaction retry
 		query := `
 			SELECT id, agent_id, tenant_id, state, created_at, updated_at
 			FROM agent_sessions
@@ -251,6 +253,7 @@ func ListSessionsByAgent(ctx context.Context, pool *pgxpool.Pool, tenantID strin
 	// this is what sets app.current_tenant for RLS. Mixing these up would
 	// either set the wrong RLS context or silently return zero rows.
 	err := WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+		sessions = sessions[:0] // reset on transaction retry
 		query := `
 			SELECT id, agent_id, tenant_id, state, created_at, updated_at
 			FROM agent_sessions
@@ -303,6 +306,7 @@ func UpdateSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id
 	writeAttempted := false
 
 	err = WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+		rowsAffected = 0 // reset on transaction retry
 		query := `
 			UPDATE agent_sessions
 			SET state = $1, updated_at = now()
@@ -343,6 +347,7 @@ func DeleteSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id
 	writeAttempted := false
 
 	err := WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+		rowsAffected = 0 // reset on transaction retry
 		query := `
 			DELETE FROM agent_sessions
 			WHERE id = $1 AND tenant_id = $2;
@@ -393,17 +398,25 @@ func GetSessionAsOf(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenan
 	if err != nil {
 		return nil, fmt.Errorf("failed to acquire connection: %w", err)
 	}
-	defer conn.Release()
 
 	// Plain SET (session-scoped) since there's no transaction wrapping this.
 	setQuery := fmt.Sprintf("SET app.current_tenant = %s", quoteLiteral(tenantID))
 	if _, err := conn.Exec(ctx, setQuery); err != nil {
+		conn.Release()
 		return nil, fmt.Errorf("failed to set tenant context: %w", err)
 	}
-	// Always reset before this connection goes back to the pool — otherwise
-	// the NEXT request that reuses this connection would inherit this tenant's
-	// context, which would be a serious cross-tenant leak.
-	defer conn.Exec(ctx, "RESET app.current_tenant")
+	// Always reset app.current_tenant using a detached context so a cancelled
+	// request cannot leave tenant context on a pooled connection. If RESET
+	// fails, close the underlying connection so it is discarded, not reused.
+	defer func() {
+		resetCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(resetCtx, "RESET app.current_tenant"); err != nil {
+			log.Printf("failed to reset app.current_tenant, closing connection: %v", err)
+			_ = conn.Conn().Close(resetCtx)
+		}
+		conn.Release()
+	}()
 
 	query := fmt.Sprintf(`
 		SELECT id, agent_id, tenant_id, state, created_at, updated_at
@@ -524,30 +537,28 @@ func SetupAppRole(ctx context.Context, pool *pgxpool.Pool, appPassword string) e
 	return nil
 }
 
-// WithTenantContext runs fn inside a transaction where app.current_tenant is
-// set to tenantID for that transaction only (SET LOCAL auto-resets on commit/
-// rollback, so pooled connections never leak tenant context between requests).
+// WithTenantContext runs fn inside a CockroachDB transaction with automatic
+// retries for SQLSTATE 40001 serialization errors via crdbpgxv5.ExecuteTx.
+// app.current_tenant is set with SET LOCAL on every attempt so pooled
+// connections never leak tenant context between requests.
 func WithTenantContext(ctx context.Context, pool *pgxpool.Pool, tenantID string, fn func(tx pgx.Tx) error) error {
 	if !isSafeIdentifier(tenantID) {
 		return fmt.Errorf("%w: invalid tenant id format: %q", ErrInvalidInput, tenantID)
 	}
 
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer tx.Rollback(ctx) // no-op if already committed
-
 	setQuery := fmt.Sprintf("SET LOCAL app.current_tenant = %s", quoteLiteral(tenantID))
-	if _, err := tx.Exec(ctx, setQuery); err != nil {
-		return fmt.Errorf("failed to set tenant context: %w", err)
-	}
+	attempt := 0
+	return crdbpgx.ExecuteTx(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if attempt > 0 {
+			metrics.TxRetries.Inc()
+		}
+		attempt++
 
-	if err := fn(tx); err != nil {
-		return err
-	}
-
-	return tx.Commit(ctx)
+		if _, err := tx.Exec(ctx, setQuery); err != nil {
+			return fmt.Errorf("failed to set tenant context: %w", err)
+		}
+		return fn(tx)
+	})
 }
 
 var safeIdentifierPattern = regexp.MustCompile(`^[a-zA-Z0-9_\-]+$`)
@@ -637,6 +648,7 @@ func SearchSimilarSessions(ctx context.Context, pool *pgxpool.Pool, tenantID str
 	var sessions []AgentSession
 
 	err := WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+		sessions = sessions[:0] // reset on transaction retry
 		query := `
 			SELECT id, agent_id, tenant_id, state, created_at, updated_at
 			FROM agent_sessions
