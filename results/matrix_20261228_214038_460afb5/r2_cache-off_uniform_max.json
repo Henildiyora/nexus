@@ -1,0 +1,70 @@
+{
+    "root_group": {
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {},
+        "checks": {
+            "status is OK": {
+                "name": "status is OK",
+                "path": "::status is OK",
+                "id": "d83a99fb6db0de09e9f0d32dd8d2e9d5",
+                "passes": 141714,
+                "fails": 0
+            }
+        },
+        "name": ""
+    },
+    "metrics": {
+        "nexus_bench_reads": {
+            "rate": 2125.2748243978253,
+            "count": 127655
+        },
+        "grpc_req_duration": {
+            "min": 21.373166,
+            "med": 72.502646,
+            "p(95)": 153.53570844999996,
+            "p(99)": 250.59313421,
+            "max": 772.007917,
+            "avg": 84.53610980832563
+        },
+        "iterations": {
+            "count": 141714,
+            "rate": 2359.3372485583286
+        },
+        "data_sent": {
+            "count": 20751229,
+            "rate": 345478.5521053939
+        },
+        "data_received": {
+            "count": 30967135,
+            "rate": 515558.90798816143
+        },
+        "nexus_bench_writes": {
+            "count": 14059,
+            "rate": 234.06242416050313
+        },
+        "checks": {
+            "passes": 141714,
+            "fails": 0,
+            "value": 1
+        },
+        "vus_max": {
+            "value": 200,
+            "min": 200,
+            "max": 200
+        },
+        "iteration_duration": {
+            "p(95)": 153.7893545999999,
+            "p(99)": 250.7370304599999,
+            "max": 772.103958,
+            "avg": 84.70550335379016,
+            "min": 31.178167,
+            "med": 72.633479
+        },
+        "vus": {
+            "value": 200,
+            "min": 200,
+            "max": 200
+        }
+    }
+}
