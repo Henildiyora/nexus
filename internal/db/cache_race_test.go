@@ -101,7 +101,7 @@ func TestStaleCacheRaceOnUpdate(t *testing.T) {
 	// Start a slow reader that misses Redis, reads "old" from CockroachDB,
 	// then pauses right before populating Redis.
 	go func() {
-		_, err := getSession(ctx, appPool, rdb, id, tenantID, func() {
+		_, err := getSession(ctx, appPool, rdb, id, tenantID, false, func() {
 			close(readDone)
 			<-resumeRead
 		})
@@ -143,7 +143,7 @@ func TestStaleCacheRaceOnDelete(t *testing.T) {
 	// Start a slow reader that misses Redis, reads "old" from CockroachDB,
 	// then pauses right before populating Redis.
 	go func() {
-		_, err := getSession(ctx, appPool, rdb, id, tenantID, func() {
+		_, err := getSession(ctx, appPool, rdb, id, tenantID, false, func() {
 			close(readDone)
 			<-resumeRead
 		})

@@ -33,6 +33,9 @@ const cacheReadDeadline = 5 * time.Second
 // invalidateCache writes a short-lived marker using a context detached from
 // the caller so a client disconnect right after commit cannot skip it.
 func invalidateCache(rdb *cache.Cache, tenantID, id string) {
+	if rdb == nil {
+		return
+	}
 	invCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	if err := rdb.Invalidate(invCtx, tenantID, id); err != nil {
@@ -130,18 +133,32 @@ func InsertSession(ctx context.Context, pool *pgxpool.Pool, agentID string, tena
 // GetSession now relies on RLS as the real guarantee — the WHERE tenant_id
 // clause stays as defense-in-depth (belt and suspenders), but even without
 // it, RLS would block cross-tenant rows at the database level.
+// GetSession reads a session for a user RPC and records cache hit/miss stats.
 func GetSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string) (*AgentSession, error) {
-	return getSession(ctx, pool, rdb, id, tenantID, nil)
+	return getSession(ctx, pool, rdb, id, tenantID, true, nil)
 }
 
-func getSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string, afterDBRead func()) (*AgentSession, error) {
+// GetSessionInternal fetches a session after an internal write without
+// counting toward user-read cache hit/miss metrics.
+func GetSessionInternal(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string) (*AgentSession, error) {
+	return getSession(ctx, pool, rdb, id, tenantID, false, nil)
+}
+
+func getSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string, countStats bool, afterDBRead func()) (*AgentSession, error) {
 	// cache hit
-	if cached, hit := rdb.Get(ctx, tenantID, id.String()); hit {
-		var s AgentSession
-		if err := json.Unmarshal(cached, &s); err == nil {
-			metrics.CacheHits.Inc()
-			return &s, nil
+	if rdb != nil {
+		if cached, hit := rdb.Get(ctx, tenantID, id.String()); hit {
+			var s AgentSession
+			if err := json.Unmarshal(cached, &s); err == nil {
+				if countStats {
+					metrics.CacheHits.Inc()
+				}
+				return &s, nil
+			}
 		}
+	}
+	if countStats {
+		metrics.CacheMisses.Inc()
 	}
 
 	// Deadline starts before the DB read and also covers SetNX below so a slow
@@ -179,7 +196,7 @@ func getSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uu
 	}
 
 	// Use SetNX so a slow reader cannot overwrite a newer invalidation marker.
-	if readCtx.Err() == nil {
+	if rdb != nil && readCtx.Err() == nil {
 		if err := rdb.SetNX(readCtx, tenantID, id.String(), s); err != nil {
 			log.Printf("cache populate skipped/failed (tenant=%s id=%s): %v", tenantID, id, err)
 		}

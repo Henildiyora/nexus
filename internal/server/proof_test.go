@@ -414,8 +414,9 @@ func checkOnlyCallerRows(callerTenant string, sessions []*statestorepb.Session, 
 }
 
 // TestProofCanaryDetectsWeakenedIsolation creates a separate throwaway database
-// WITHOUT Row-Level Security (never touching defaultdb), runs the exact same
-// leak checker, and proves it detects the cross-tenant leak.
+// WITHOUT Row-Level Security and runs a test-only gRPC server with tenant
+// enforcement disabled (never modifying defaultdb or the real server). It runs
+// the exact same cross-tenant checker functions and proves they catch leaks.
 func TestProofCanaryDetectsWeakenedIsolation(t *testing.T) {
 	ctx := context.Background()
 	adminURL := envOrDefault("DATABASE_URL_ADMIN", defaultTestAdminURL)
@@ -442,7 +443,6 @@ func TestProofCanaryDetectsWeakenedIsolation(t *testing.T) {
 		}
 	})
 
-	// Build a connection URL pointing only at the throwaway database.
 	cfg, err := pgxpool.ParseConfig(adminURL)
 	if err != nil {
 		t.Fatalf("parse admin URL failed: %v", err)
@@ -459,31 +459,103 @@ func TestProofCanaryDetectsWeakenedIsolation(t *testing.T) {
 		t.Fatalf("init canary schema failed: %v", err)
 	}
 
-	if _, err := canaryPool.Exec(ctx, `INSERT INTO agent_sessions (agent_id, tenant_id, state) VALUES ('a', 'canary-a', '{"secret":"A"}'), ('b', 'canary-b', '{"secret":"B"}')`); err != nil {
-		t.Fatalf("seed canary rows failed: %v", err)
+	var idA, idB string
+	if err := canaryPool.QueryRow(ctx, `INSERT INTO agent_sessions (agent_id, tenant_id, state) VALUES ('a', 'canary-a', '{"note":"secret-A"}') RETURNING id`).Scan(&idA); err != nil {
+		t.Fatalf("seed canary A failed: %v", err)
+	}
+	if err := canaryPool.QueryRow(ctx, `INSERT INTO agent_sessions (agent_id, tenant_id, state) VALUES ('b', 'canary-b', '{"note":"secret-B"}') RETURNING id`).Scan(&idB); err != nil {
+		t.Fatalf("seed canary B failed: %v", err)
 	}
 
-	// Query without a WHERE filter as owner in the throwaway DB and feed the
-	// result into the exact same checkOnlyCallerRows detector used in the 10k proof.
-	rows, err := canaryPool.Query(ctx, `SELECT tenant_id FROM agent_sessions`)
+	// Test-only gRPC server with BOTH tenant enforcement and RLS disabled.
+	grpcServer := grpc.NewServer()
+	statestorepb.RegisterStateStoreServiceServer(grpcServer, &weakCanaryServer{pool: canaryPool})
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("canary select failed: %v", err)
+		t.Fatalf("canary listen failed: %v", err)
+	}
+	go func() { _ = grpcServer.Serve(lis) }()
+	defer grpcServer.Stop()
+
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("canary client failed: %v", err)
+	}
+	defer conn.Close()
+	c := statestorepb.NewStateStoreServiceClient(conn)
+
+	// Run the exact same leak checkers used in TestProof10000CrossTenantAttempts.
+	leaks := 0
+	if resp, err := c.GetSession(ctx, &statestorepb.GetSessionRequest{Id: idB}); checkNotFoundOrLeak(err, resp != nil).leaked {
+		leaks++
+	}
+	if resp, err := c.ListSessionsByTenant(ctx, &statestorepb.ListSessionsByTenantRequest{}); checkOnlyCallerRows("canary-a", resp.GetSessions(), err).leaked {
+		leaks++
+	}
+	if resp, err := c.GetSession(ctx, &statestorepb.GetSessionRequest{Id: idB, TenantId: "canary-b"}); checkPermissionDenied(err, resp != nil).leaked {
+		leaks++
+	}
+	if resp, err := c.UpdateSession(ctx, &statestorepb.UpdateSessionRequest{Id: idB, State: testState(t, "tampered")}); checkNotFoundOrLeak(err, resp != nil).leaked {
+		leaks++
+	}
+	if resp, err := c.DeleteSession(ctx, &statestorepb.DeleteSessionRequest{Id: idA}); checkNotFoundOrLeak(err, resp != nil && resp.Sucess).leaked {
+		leaks++
+	}
+
+	t.Logf("Strengthened canary (%s, tenant enforcement OFF + RLS OFF): detected leaks=%d/5", canaryDB, leaks)
+	if leaks != 5 {
+		t.Fatalf("canary FAILED: expected 5/5 leaks detected, got %d", leaks)
+	}
+}
+
+// weakCanaryServer is a test-only gRPC server that skips all tenant checks and
+// queries a throwaway database with RLS disabled.
+type weakCanaryServer struct {
+	statestorepb.UnimplementedStateStoreServiceServer
+	pool *pgxpool.Pool
+}
+
+func (w *weakCanaryServer) GetSession(ctx context.Context, req *statestorepb.GetSessionRequest) (*statestorepb.SessionResponse, error) {
+	var id, agentID, tenantID string
+	var stateBytes []byte
+	err := w.pool.QueryRow(ctx, `SELECT id, agent_id, tenant_id, state FROM agent_sessions WHERE id = $1`, req.Id).Scan(&id, &agentID, &tenantID, &stateBytes)
+	if err != nil {
+		return nil, status.Error(codes.NotFound, "not found")
+	}
+	return &statestorepb.SessionResponse{Session: &statestorepb.Session{Id: id, AgentId: agentID, TenantId: tenantID}}, nil
+}
+
+func (w *weakCanaryServer) ListSessionsByTenant(ctx context.Context, _ *statestorepb.ListSessionsByTenantRequest) (*statestorepb.ListSessionsResponse, error) {
+	rows, err := w.pool.Query(ctx, `SELECT id, agent_id, tenant_id FROM agent_sessions`)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
-	var seen []*statestorepb.Session
+	var out []*statestorepb.Session
 	for rows.Next() {
-		var tid string
-		if err := rows.Scan(&tid); err != nil {
-			t.Fatalf("canary scan failed: %v", err)
+		var s statestorepb.Session
+		if err := rows.Scan(&s.Id, &s.AgentId, &s.TenantId); err != nil {
+			return nil, err
 		}
-		seen = append(seen, &statestorepb.Session{TenantId: tid})
+		out = append(out, &s)
 	}
+	return &statestorepb.ListSessionsResponse{Sessions: out}, nil
+}
 
-	out := checkOnlyCallerRows("canary-a", seen, nil)
-	t.Logf("Canary throwaway DB (%s, RLS disabled): saw=%d rows, checker_detected_leak=%v", canaryDB, len(seen), out.leaked)
-	if !out.leaked {
-		t.Fatal("canary FAILED: leak checker did not detect cross-tenant rows in weakened throwaway DB")
+func (w *weakCanaryServer) UpdateSession(ctx context.Context, req *statestorepb.UpdateSessionRequest) (*statestorepb.SessionResponse, error) {
+	_, err := w.pool.Exec(ctx, `UPDATE agent_sessions SET updated_at = now() WHERE id = $1`, req.Id)
+	if err != nil {
+		return nil, err
 	}
+	return &statestorepb.SessionResponse{Session: &statestorepb.Session{Id: req.Id}}, nil
+}
+
+func (w *weakCanaryServer) DeleteSession(ctx context.Context, req *statestorepb.DeleteSessionRequest) (*statestorepb.DeleteSessionResponse, error) {
+	_, err := w.pool.Exec(ctx, `DELETE FROM agent_sessions WHERE id = $1`, req.Id)
+	if err != nil {
+		return nil, err
+	}
+	return &statestorepb.DeleteSessionResponse{Sucess: true}, nil
 }
 
 func TestProofTimeTravel(t *testing.T) {

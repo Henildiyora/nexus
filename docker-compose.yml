@@ -49,6 +49,8 @@ services:
       # How long valid API key hashes stay cached in memory before re-checking
       # CockroachDB. Revoked keys can keep working until this TTL expires.
       - API_KEY_CACHE_TTL=${API_KEY_CACHE_TTL:-30s}
+      # Set to false to bypass Redis session caching (useful for benchmarks).
+      - SESSION_CACHE_ENABLED=${SESSION_CACHE_ENABLED:-true}
     depends_on:
       cockroachdb:
         condition: service_healthy
