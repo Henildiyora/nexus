@@ -24,8 +24,15 @@ profile.cov
 go.work
 go.work.sum
 
-# env file
+# env files (keep .env.example committed)
 .env
+.env.*
+!.env.example
+
+# Python bytecode and virtual environments
+__pycache__/
+*.py[cod]
+mcp_server/venv/
 
 # Editor/IDE
 # .idea/
