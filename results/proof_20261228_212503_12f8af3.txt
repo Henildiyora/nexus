@@ -1,0 +1,37 @@
+=== RUN   TestProof50ConcurrentWriters
+    proof_test.go:178: 50 concurrent writers: shared_fails=0 separate_fails=0 tx_retries=523 serialization_errors_returned=0 shared_final="writer-4" (valid=true) separate_mismatches=0
+--- PASS: TestProof50ConcurrentWriters (0.89s)
+=== RUN   TestProofGetSessionAsOfResetOnCancel
+    proof_test.go:238: After cancelled GetSessionAsOf, reused conn app.current_tenant=""
+--- PASS: TestProofGetSessionAsOfResetOnCancel (0.07s)
+=== RUN   TestProofSQLAsNexusAppNoFilter
+    proof_test.go:295: SQL as nexus_app (no WHERE filter): tenantA_set=1 rows, tenantB_set=1 rows, unset=0 rows
+--- PASS: TestProofSQLAsNexusAppNoFilter (0.10s)
+PASS
+ok  	github.com/Henildiyora/nexus/internal/db	1.405s
+=== RUN   TestProof10000CrossTenantAttempts
+    proof_test.go:352: 10,000 cross-tenant attempts across 50 tenants (targets=100, half cached in Redis):
+    proof_test.go:353:   blocked=10000  leaks=0  failures=0  victim_rows_unchanged=100/100  mutated_or_missing=0
+    proof_test.go:367:   CreateSessionWithEmbedding_MismatchTenant  PermissionDenied   716
+    proof_test.go:367:   CreateSession_MismatchTenant               PermissionDenied   680
+    proof_test.go:367:   DeleteSession                              NotFound           743
+    proof_test.go:367:   DeleteSession_MismatchTenant               PermissionDenied   691
+    proof_test.go:367:   GetSession                                 NotFound           693
+    proof_test.go:367:   GetSessionAsOf                             NotFound           716
+    proof_test.go:367:   GetSessionAsOf_MismatchTenant              PermissionDenied   724
+    proof_test.go:367:   GetSession_MismatchTenant                  PermissionDenied   720
+    proof_test.go:367:   ListSessionsByTenant                       OK                 738
+    proof_test.go:367:   ListSessionsByTenant_MismatchTenant        PermissionDenied   721
+    proof_test.go:367:   SearchSimilarSessions                      OK                 738
+    proof_test.go:367:   SearchSimilarSessions_MismatchTenant       PermissionDenied   732
+    proof_test.go:367:   UpdateSession                              NotFound           687
+    proof_test.go:367:   UpdateSession_MismatchTenant               PermissionDenied   701
+--- PASS: TestProof10000CrossTenantAttempts (13.29s)
+=== RUN   TestProofCanaryDetectsWeakenedIsolation
+    proof_test.go:480: Canary throwaway DB (nexus_canary_718195bc, RLS disabled): saw=2 rows, checker_detected_leak=true
+--- PASS: TestProofCanaryDetectsWeakenedIsolation (0.04s)
+=== RUN   TestProofTimeTravel
+    proof_test.go:576: Time travel verified: s1_as_of="initial-v1" s2_deleted_as_of="before-delete" tenantB_s1=NotFound tenantB_s2=NotFound
+--- PASS: TestProofTimeTravel (2.64s)
+PASS
+ok  	github.com/Henildiyora/nexus/internal/server	16.298s
