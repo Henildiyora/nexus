@@ -1,49 +1,79 @@
 services:
+  cockroachdb:
+    image: cockroachdb/cockroach:v26.4.3
+    # Single-node insecure mode for local dev only. Cache (256 MiB) + SQL memory
+    # (256 MiB) = 512 MiB, leaving ~1 GiB headroom inside the 1.5 GiB container
+    # limit for storage, vector indexes, and runtime overhead.
+    command: start-single-node --insecure --cache=256MiB --max-sql-memory=256MiB
+    mem_limit: 1536m
+    ports:
+      # Bind to localhost only: insecure mode accepts passwordless root access.
+      - "127.0.0.1:26257:26257"
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - cockroach-data:/cockroach/cockroach-data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health?ready=1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
 
   redis:
-      image: redis:latest
-      ports:
-        - "6379:6379"
+    image: redis:8.10.5
+    mem_limit: 256m
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   statestore:
     build: .
+    mem_limit: 256m
     ports:
-      - "50051:50051"
-      - "2112:2112"
+      - "127.0.0.1:50051:50051"
+      - "127.0.0.1:2112:2112"
     environment:
-      - DATABASE_URL_ADMIN=${DATABASE_URL_ADMIN}
-      - DATABASE_URL_APP=${DATABASE_URL_APP}
-      - NEXUS_APP_PASSWORD=${NEXUS_APP_PASSWORD}
-      # Inside Compose's network, containers reach each other by service
-      # name — "redis", not "localhost". This is the same principle as
-      # Grafana reaching Prometheus via "prometheus:9090" earlier.
-      - REDIS_ADDR=redis:6379
+      # Defaults match the local insecure CockroachDB and Redis services above
+      # so `docker compose up --build` works on a fresh clone with no .env file.
+      - DATABASE_URL_ADMIN=${DATABASE_URL_ADMIN:-postgresql://root@cockroachdb:26257/defaultdb?sslmode=disable}
+      - DATABASE_URL_APP=${DATABASE_URL_APP:-postgresql://nexus_app@cockroachdb:26257/defaultdb?sslmode=disable}
+      # Leave empty for insecure local mode (CockroachDB rejects role passwords
+      # in insecure mode). Set this when connecting to a secure/TLS cluster.
+      - NEXUS_APP_PASSWORD=${NEXUS_APP_PASSWORD:-}
+      # Inside Compose's network, containers reach each other by service name.
+      - REDIS_ADDR=${REDIS_ADDR:-redis:6379}
     depends_on:
-      - redis
+      cockroachdb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
+    mem_limit: 512m
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml
-    # Prometheus needs to reach your Go app's /metrics endpoint. Since your
-    # Go app runs on your HOST machine (not in Docker yet), we use
-    # "host.docker.internal" — a special DNS name Docker provides that
-    # resolves to your actual machine from inside a container.
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - statestore
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.4.1
+    mem_limit: 512m
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
     volumes:
-      - grafana-data:/var/lib/grafana   # persists dashboards, data sources, users
+      - grafana-data:/var/lib/grafana
     depends_on:
       - prometheus
 
 volumes:
+  cockroach-data:
   grafana-data:
