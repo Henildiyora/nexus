@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"regexp"
 
 	"github.com/Henildiyora/nexus/internal/cache"
@@ -10,9 +12,30 @@ import (
 	"github.com/Henildiyora/nexus/internal/pb/statestore"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// toGRPCError maps internal db errors to clean gRPC status codes and hides
+// SQL/driver internals from callers while logging unexpected failures.
+func toGRPCError(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := status.FromError(err); ok {
+		return err
+	}
+	if errors.Is(err, db.ErrNotFound) {
+		return status.Error(codes.NotFound, "session not found")
+	}
+	if errors.Is(err, db.ErrInvalidInput) {
+		return status.Error(codes.InvalidArgument, "invalid input")
+	}
+	log.Printf("%s failed: %v", op, err)
+	return status.Error(codes.Internal, "internal server error")
+}
 
 // StateStoreServer implements the generated pb.StateStoreServiceServer interface.
 // It holds a reference to the DB pool so every RPC method can query CockroachDB.
@@ -61,18 +84,18 @@ func (s *StateStoreServer) CreateSession(ctx context.Context, req *statestore.Cr
 
 	newID, err := db.InsertSession(ctx, s.Pool, req.AgentId, tenantID, stateMap)
 	if err != nil {
-		return nil, fmt.Errorf("create session failed: %w", err)
+		return nil, toGRPCError("CreateSession", err)
 	}
 
 	// Fetch it back to return the full row (with timestamps, etc.)
 	session, err := db.GetSession(ctx, s.Pool, s.Cache, newID, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("fetch after create failed: %w", err)
+		return nil, toGRPCError("CreateSession fetch", err)
 	}
 
 	protoSession, err := toProtoSession(session)
 	if err != nil {
-		return nil, err
+		return nil, toGRPCError("CreateSession encode", err)
 	}
 
 	return &statestore.SessionResponse{Session: protoSession}, nil
@@ -86,17 +109,17 @@ func (s *StateStoreServer) GetSession(ctx context.Context, req *statestore.GetSe
 
 	id, err := uuid.Parse(req.Id)
 	if err != nil {
-		return nil, fmt.Errorf("invalid session id: %w", err)
+		return nil, status.Error(codes.InvalidArgument, "invalid session id")
 	}
 
 	session, err := db.GetSession(ctx, s.Pool, s.Cache, id, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("get session failed: %w", err)
+		return nil, toGRPCError("GetSession", err)
 	}
 
 	protoSession, err := toProtoSession(session)
 	if err != nil {
-		return nil, err
+		return nil, toGRPCError("GetSession encode", err)
 	}
 
 	return &statestore.SessionResponse{Session: protoSession}, nil
@@ -110,14 +133,14 @@ func (s *StateStoreServer) ListSessionsByTenant(ctx context.Context, req *states
 
 	sessions, err := db.ListSessionsByTenant(ctx, s.Pool, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("list sessions failed: %w", err)
+		return nil, toGRPCError("ListSessionsByTenant", err)
 	}
 
 	protoSessions := make([]*statestore.Session, 0, len(sessions))
 	for _, sess := range sessions {
 		ps, err := toProtoSession(&sess)
 		if err != nil {
-			return nil, err
+			return nil, toGRPCError("ListSessionsByTenant encode", err)
 		}
 		protoSessions = append(protoSessions, ps)
 	}
@@ -133,24 +156,24 @@ func (s *StateStoreServer) UpdateSession(ctx context.Context, req *statestore.Up
 
 	id, err := uuid.Parse(req.Id)
 	if err != nil {
-		return nil, fmt.Errorf("invalid session id: %w", err)
+		return nil, status.Error(codes.InvalidArgument, "invalid session id")
 	}
 
 	stateMap := req.State.AsMap()
 
 	if err := db.UpdateSession(ctx, s.Pool, s.Cache, id, tenantID, stateMap); err != nil {
-		return nil, fmt.Errorf("update session failed: %w", err)
+		return nil, toGRPCError("UpdateSession", err)
 	}
 
 	// Fetch fresh copy to return the updated row (with new updated_at)
 	session, err := db.GetSession(ctx, s.Pool, s.Cache, id, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("fetch after update failed: %w", err)
+		return nil, toGRPCError("UpdateSession fetch", err)
 	}
 
 	protoSession, err := toProtoSession(session)
 	if err != nil {
-		return nil, err
+		return nil, toGRPCError("UpdateSession encode", err)
 	}
 
 	return &statestore.SessionResponse{Session: protoSession}, nil
@@ -164,11 +187,11 @@ func (s *StateStoreServer) DeleteSession(ctx context.Context, req *statestore.De
 
 	id, err := uuid.Parse(req.Id)
 	if err != nil {
-		return nil, fmt.Errorf("invalid session id: %w", err)
+		return nil, status.Error(codes.InvalidArgument, "invalid session id")
 	}
 
 	if err := db.DeleteSession(ctx, s.Pool, s.Cache, id, tenantID); err != nil {
-		return nil, fmt.Errorf("delete session failed: %w", err)
+		return nil, toGRPCError("DeleteSession", err)
 	}
 
 	return &statestore.DeleteSessionResponse{Sucess: true}, nil
@@ -191,21 +214,21 @@ func (s *StateStoreServer) GetSessionAsOf(ctx context.Context, req *statestore.G
 
 	id, err := uuid.Parse(req.Id)
 	if err != nil {
-		return nil, fmt.Errorf("invalid session id: %w", err)
+		return nil, status.Error(codes.InvalidArgument, "invalid session id")
 	}
 
 	if !isValidInterval(req.Interval) {
-		return nil, fmt.Errorf("invalid interval format: %q", req.Interval)
+		return nil, status.Error(codes.InvalidArgument, "invalid interval format")
 	}
 
 	session, err := db.GetSessionAsOf(ctx, s.Pool, id, tenantID, req.Interval)
 	if err != nil {
-		return nil, fmt.Errorf("get session as-of failed: %w", err)
+		return nil, toGRPCError("GetSessionAsOf", err)
 	}
 
 	protoSession, err := toProtoSession(session)
 	if err != nil {
-		return nil, err
+		return nil, toGRPCError("GetSessionAsOf encode", err)
 	}
 
 	return &statestore.SessionResponse{Session: protoSession}, nil
@@ -219,21 +242,19 @@ func (s *StateStoreServer) CreateSessionWithEmbedding(ctx context.Context, req *
 
 	stateMap := req.State.AsMap()
 
-	// req.Embedding comes over the wire as []float32 already (protobuf's
-	// `repeated float` maps directly to a Go float32 slice — no conversion needed)
 	newID, err := db.InsertSessionWithEmbedding(ctx, s.Pool, req.AgentId, tenantID, stateMap, req.Embedding)
 	if err != nil {
-		return nil, fmt.Errorf("create session with embedding failed: %w", err)
+		return nil, toGRPCError("CreateSessionWithEmbedding", err)
 	}
 
 	session, err := db.GetSession(ctx, s.Pool, s.Cache, newID, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("fetch after create failed: %w", err)
+		return nil, toGRPCError("CreateSessionWithEmbedding fetch", err)
 	}
 
 	protoSession, err := toProtoSession(session)
 	if err != nil {
-		return nil, err
+		return nil, toGRPCError("CreateSessionWithEmbedding encode", err)
 	}
 
 	return &statestore.SessionResponse{Session: protoSession}, nil
@@ -252,14 +273,14 @@ func (s *StateStoreServer) SearchSimilarSessions(ctx context.Context, req *state
 
 	sessions, err := db.SearchSimilarSessions(ctx, s.Pool, tenantID, req.QueryEmbedding, limit)
 	if err != nil {
-		return nil, fmt.Errorf("search similar sessions failed: %w", err)
+		return nil, toGRPCError("SearchSimilarSessions", err)
 	}
 
 	protoSessions := make([]*statestore.Session, 0, len(sessions))
 	for _, sess := range sessions {
 		ps, err := toProtoSession(&sess)
 		if err != nil {
-			return nil, err
+			return nil, toGRPCError("SearchSimilarSessions encode", err)
 		}
 		protoSessions = append(protoSessions, ps)
 	}

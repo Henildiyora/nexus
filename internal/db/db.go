@@ -3,7 +3,9 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"time"
@@ -14,6 +16,28 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// Sentinel errors returned by the db layer so the gRPC server can map them
+// to clean status codes without exposing SQL or driver details to callers.
+var (
+	ErrNotFound     = errors.New("session not found")
+	ErrInvalidInput = errors.New("invalid input")
+)
+
+// cacheReadDeadline starts before the CockroachDB read and also covers the
+// Redis SetNX write. It must stay strictly shorter than cache.InvalidatedTTL
+// (10s) so a slow reader cannot outlive an invalidation marker.
+const cacheReadDeadline = 5 * time.Second
+
+// invalidateCache writes a short-lived marker using a context detached from
+// the caller so a client disconnect right after commit cannot skip it.
+func invalidateCache(rdb *cache.Cache, tenantID, id string) {
+	invCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if err := rdb.Invalidate(invCtx, tenantID, id); err != nil {
+		log.Printf("cache invalidate failed (tenant=%s id=%s): %v", tenantID, id, err)
+	}
+}
 
 // AgenSession mirrors a row in the agent_sessions table.
 // This is the struct pass around in Go code instead of raw SQL rows.
@@ -106,6 +130,10 @@ func InsertSession(ctx context.Context, pool *pgxpool.Pool, agentID string, tena
 // clause stays as defense-in-depth (belt and suspenders), but even without
 // it, RLS would block cross-tenant rows at the database level.
 func GetSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string) (*AgentSession, error) {
+	return getSession(ctx, pool, rdb, id, tenantID, nil)
+}
+
+func getSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string, afterDBRead func()) (*AgentSession, error) {
 	// cache hit
 	if cached, hit := rdb.Get(ctx, tenantID, id.String()); hit {
 		var s AgentSession
@@ -115,21 +143,29 @@ func GetSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uu
 		}
 	}
 
+	// Deadline starts before the DB read and also covers SetNX below so a slow
+	// reader finishes or cancels well before cache.InvalidatedTTL (10s) ends.
+	readCtx, cancel := context.WithTimeout(ctx, cacheReadDeadline)
+	defer cancel()
+
 	// cache miss
 	var s AgentSession
 	var stateJSON []byte
 
-	err := WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
+	err := WithTenantContext(readCtx, pool, tenantID, func(tx pgx.Tx) error {
 		query := `
 			SELECT id, agent_id, tenant_id, state, created_at, updated_at
 			FROM agent_sessions
 			WHERE id = $1 AND tenant_id = $2;
 		`
-		return tx.QueryRow(ctx, query, id, tenantID).Scan(
+		return tx.QueryRow(readCtx, query, id, tenantID).Scan(
 			&s.ID, &s.AgentID, &s.TenantID, &stateJSON, &s.CreatedAt, &s.UpdatedAt,
 		)
 	})
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: id=%s", ErrNotFound, id)
+		}
 		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
 
@@ -137,10 +173,15 @@ func GetSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uu
 		return nil, fmt.Errorf("failed to unmarshal state: %w", err)
 	}
 
-	// Populate cache with the REAL, fully-populated session, AFTER
-	// the DB query succeeds
-	if err := rdb.Set(ctx, tenantID, id.String(), s); err != nil {
-		// best-effort — log conceptually, don't fail the request
+	if afterDBRead != nil {
+		afterDBRead()
+	}
+
+	// Use SetNX so a slow reader cannot overwrite a newer invalidation marker.
+	if readCtx.Err() == nil {
+		if err := rdb.SetNX(readCtx, tenantID, id.String(), s); err != nil {
+			log.Printf("cache populate skipped/failed (tenant=%s id=%s): %v", tenantID, id, err)
+		}
 	}
 
 	return &s, nil
@@ -259,6 +300,7 @@ func UpdateSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id
 	// rowsAffected declared outside the closure so it survives after
 	// WithTenantContext returns — same capture pattern as InsertSession's newID.
 	var rowsAffected int64
+	writeAttempted := false
 
 	err = WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
 		query := `
@@ -266,7 +308,7 @@ func UpdateSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id
 			SET state = $1, updated_at = now()
 			WHERE id = $2 AND tenant_id = $3;
 		`
-		// Exec (not QueryRow) because UPDATE doesn't return rows by default.
+		writeAttempted = true
 		tag, err := tx.Exec(ctx, query, stateJSON, id, tenantID)
 		if err != nil {
 			return err
@@ -275,21 +317,21 @@ func UpdateSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id
 		return nil
 	})
 	if err != nil {
+		// Invalidate on ambiguous write/commit errors in case the DB committed.
+		if writeAttempted {
+			invalidateCache(rdb, tenantID, id.String())
+		}
 		return fmt.Errorf("failed to update session: %w", err)
 	}
 
-	// rowsAffected == 0 means either the id doesn't exist OR the tenantID was
-	// wrong — same tenant-isolation protection pattern as GetSession.
-	// This is now backed by RLS too, not just this app-level check.
 	if rowsAffected == 0 {
-		return fmt.Errorf("no session found with id=%s for tenant=%s", id, tenantID)
+		return fmt.Errorf("%w: id=%s", ErrNotFound, id)
 	}
 
-	// CRITICAL: invalidate the stale cache entry. If we didn't do this,
-	// the next GetSession would return the OLD state from cache for up
-	// to 60 seconds after a successful update — a real correctness bug,
-	// not just a performance issue.
-	_ = rdb.Delete(ctx, tenantID, id.String())
+	// Write a short-lived invalidation marker with a detached context so a
+	// client disconnect cannot skip invalidation and slow readers cannot restore
+	// the pre-update value via SetNX.
+	invalidateCache(rdb, tenantID, id.String())
 
 	return nil
 }
@@ -298,12 +340,14 @@ func UpdateSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id
 // now running inside the tenant transaction context so RLS enforces it too.
 func DeleteSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string) error {
 	var rowsAffected int64
+	writeAttempted := false
 
 	err := WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
 		query := `
 			DELETE FROM agent_sessions
 			WHERE id = $1 AND tenant_id = $2;
 		`
+		writeAttempted = true
 		tag, err := tx.Exec(ctx, query, id, tenantID)
 		if err != nil {
 			return err
@@ -312,16 +356,20 @@ func DeleteSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id
 		return nil
 	})
 	if err != nil {
+		// Invalidate on ambiguous write/commit errors in case the DB committed.
+		if writeAttempted {
+			invalidateCache(rdb, tenantID, id.String())
+		}
 		return fmt.Errorf("failed to delete session: %w", err)
 	}
 
 	if rowsAffected == 0 {
-		return fmt.Errorf("no session found with id=%s for tenant=%s", id, tenantID)
+		return fmt.Errorf("%w: id=%s", ErrNotFound, id)
 	}
 
-	// a deleted row must not keep
-	// serving from cache
-	_ = rdb.Delete(ctx, tenantID, id.String())
+	// Write a short-lived invalidation marker with a detached context so slow
+	// readers cannot resurrect a deleted row via SetNX.
+	invalidateCache(rdb, tenantID, id.String())
 
 	return nil
 }
@@ -338,7 +386,7 @@ func DeleteSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id
 // a leftover session variable would leak tenant context to the next caller.
 func GetSessionAsOf(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenantID string, interval string) (*AgentSession, error) {
 	if !isSafeIdentifier(tenantID) {
-		return nil, fmt.Errorf("invalid tenant id format: %q", tenantID)
+		return nil, fmt.Errorf("%w: invalid tenant id format: %q", ErrInvalidInput, tenantID)
 	}
 
 	conn, err := pool.Acquire(ctx)
@@ -370,6 +418,9 @@ func GetSessionAsOf(ctx context.Context, pool *pgxpool.Pool, id uuid.UUID, tenan
 		&s.ID, &s.AgentID, &s.TenantID, &stateJSON, &s.CreatedAt, &s.UpdatedAt,
 	)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: id=%s", ErrNotFound, id)
+		}
 		return nil, fmt.Errorf("failed to get historical session: %w", err)
 	}
 
@@ -478,7 +529,7 @@ func SetupAppRole(ctx context.Context, pool *pgxpool.Pool, appPassword string) e
 // rollback, so pooled connections never leak tenant context between requests).
 func WithTenantContext(ctx context.Context, pool *pgxpool.Pool, tenantID string, fn func(tx pgx.Tx) error) error {
 	if !isSafeIdentifier(tenantID) {
-		return fmt.Errorf("invalid tenant id format: %q", tenantID)
+		return fmt.Errorf("%w: invalid tenant id format: %q", ErrInvalidInput, tenantID)
 	}
 
 	tx, err := pool.Begin(ctx)

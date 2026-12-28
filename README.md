@@ -99,7 +99,12 @@ Table owners bypass Row-Level Security by default in CockroachDB (and Postgres).
 CockroachDB supports **prefix columns** on vector indexes — using `tenant_id` as a prefix means the database maintains a logically separate vector index per tenant. A similarity search for one tenant only ever scans that tenant's vectors, regardless of how large other tenants' data grows.
 
 ### Why Redis as a write-through cache, not write-behind?
-Every write goes to CockroachDB (source of truth) **first**. Redis is updated/invalidated only after the database write succeeds — if the cache write fails, the request still succeeds correctly, just without the cache being warm. Correctness never depends on the cache.
+Every write goes to CockroachDB (source of truth) **first**. After an update or delete, Nexus writes a short-lived invalidation marker (`10s` TTL) to Redis using a detached context, and readers populate Redis with `SET NX` under a `5s` deadline so a slow reader cannot overwrite the marker.
+
+**Known cache limits (honest trade-offs):**
+- **Redis unreachable during a write:** If Redis is down or paused when an update or delete commits, the invalidation marker cannot be saved. If Redis later returns with the older entry still in memory, reads can return stale data until that entry's `60s` TTL expires.
+- **API key cache TTL:** Valid API key hashes are cached in memory for `API_KEY_CACHE_TTL` (default `30s`), so a revoked key can keep working until that TTL expires.
+- When Redis is stopped, short client timeouts (`200ms`, `0` retries) ensure reads fail fast and fall back to CockroachDB while logging the Redis error.
 
 ---
 
