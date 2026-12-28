@@ -297,17 +297,17 @@ func TestCrossTenantIsolationAcrossAllRPCs(t *testing.T) {
 	env.createdIDs = append(env.createdIDs, struct{ tenant, id string }{env.tenantA, embA.Session.Id})
 
 	// Tenant B tries to read, update, and delete Tenant A's session with its own key.
-	if _, err := env.client.GetSession(ctxB, &statestorepb.GetSessionRequest{Id: createdA.Session.Id}); err == nil {
-		t.Fatal("tenant B should not be able to read tenant A's session")
+	if _, err := env.client.GetSession(ctxB, &statestorepb.GetSessionRequest{Id: createdA.Session.Id}); status.Code(err) != codes.NotFound {
+		t.Fatalf("tenant B GetSession: got %v, want NotFound (err=%v)", status.Code(err), err)
 	}
 	if _, err := env.client.UpdateSession(ctxB, &statestorepb.UpdateSessionRequest{
 		Id:    createdA.Session.Id,
 		State: testState(t, "tampered by B"),
-	}); err == nil {
-		t.Fatal("tenant B should not be able to update tenant A's session")
+	}); status.Code(err) != codes.NotFound {
+		t.Fatalf("tenant B UpdateSession: got %v, want NotFound (err=%v)", status.Code(err), err)
 	}
-	if _, err := env.client.DeleteSession(ctxB, &statestorepb.DeleteSessionRequest{Id: createdA.Session.Id}); err == nil {
-		t.Fatal("tenant B should not be able to delete tenant A's session")
+	if _, err := env.client.DeleteSession(ctxB, &statestorepb.DeleteSessionRequest{Id: createdA.Session.Id}); status.Code(err) != codes.NotFound {
+		t.Fatalf("tenant B DeleteSession: got %v, want NotFound (err=%v)", status.Code(err), err)
 	}
 
 	// Tenant B's list and semantic search must not return Tenant A's rows.
@@ -442,12 +442,33 @@ func TestForgottenMemoryNotServedFromCacheAndCachedReadRunsNoDBQuery(t *testing.
 	fmt.Printf("Verified: repeated GetSession (id=%s) returned %q with %d DB queries (cache hit)\n",
 		got.Session.Id, got.Session.State.AsMap()["note"], queries)
 
-	// Delete (forget) the memory; subsequent reads must fail and NOT return from Redis.
+	// Delete (forget) the memory; subsequent reads must return NotFound and NOT come from Redis.
 	delResp, err := env.client.DeleteSession(ctxA, &statestorepb.DeleteSessionRequest{Id: created.Session.Id})
 	if err != nil || !delResp.Sucess {
 		t.Fatalf("DeleteSession failed: resp=%v err=%v", delResp, err)
 	}
-	if _, err := env.client.GetSession(ctxA, &statestorepb.GetSessionRequest{Id: created.Session.Id}); err == nil {
-		t.Fatal("forgotten memory was still returned (stale Redis cache or undeleted row)")
+	if _, err := env.client.GetSession(ctxA, &statestorepb.GetSessionRequest{Id: created.Session.Id}); status.Code(err) != codes.NotFound {
+		t.Fatalf("forgotten memory: got %v, want NotFound (err=%v)", status.Code(err), err)
+	}
+
+	// Bad input must return InvalidArgument, not Unknown.
+	if _, err := env.client.GetSession(ctxA, &statestorepb.GetSessionRequest{Id: "not-a-uuid"}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("bad UUID: got %v, want InvalidArgument (err=%v)", status.Code(err), err)
+	}
+	if _, err := env.client.GetSessionAsOf(ctxA, &statestorepb.GetSessionAsOfRequest{
+		Id: created.Session.Id, Interval: "5; DROP TABLE agent_sessions;",
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("bad interval: got %v, want InvalidArgument (err=%v)", status.Code(err), err)
+	}
+}
+
+func TestToGRPCErrorHidesInternalDetails(t *testing.T) {
+	err := toGRPCError("TestOp", fmt.Errorf("pq: secret_table constraint failed on column internal_col"))
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.Internal {
+		t.Fatalf("got %v, want codes.Internal", err)
+	}
+	if st.Message() != "internal server error" {
+		t.Fatalf("leaked internal details in gRPC error message: %q", st.Message())
 	}
 }
