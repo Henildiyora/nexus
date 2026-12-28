@@ -457,12 +457,17 @@ func SetupAppRole(ctx context.Context, pool *pgxpool.Pool, appPassword string) e
 		}
 	}
 
-	// Step 2: grant table-level permissions — SELECT/INSERT/UPDATE/DELETE only.
-	// Deliberately NOT granting DROP, ALTER, or ownership — this role should
-	// only ever do runtime data operations, never schema changes.
-	grantSQL := `GRANT SELECT, INSERT, UPDATE, DELETE ON agent_sessions TO nexus_app`
-	if _, err := pool.Exec(ctx, grantSQL); err != nil {
-		return fmt.Errorf("failed to grant permissions to nexus_app: %w", err)
+	// Step 2: grant least-privilege runtime permissions — data CRUD on
+	// agent_sessions and read-only lookup on api_keys. Deliberately NOT
+	// granting DROP, ALTER, ownership, or writes to api_keys.
+	grants := []string{
+		`GRANT SELECT, INSERT, UPDATE, DELETE ON agent_sessions TO nexus_app`,
+		`GRANT SELECT ON api_keys TO nexus_app`,
+	}
+	for _, grantSQL := range grants {
+		if _, err := pool.Exec(ctx, grantSQL); err != nil {
+			return fmt.Errorf("failed to grant permissions to nexus_app: %w", err)
+		}
 	}
 
 	return nil
