@@ -106,6 +106,10 @@ func InsertSession(ctx context.Context, pool *pgxpool.Pool, agentID string, tena
 // clause stays as defense-in-depth (belt and suspenders), but even without
 // it, RLS would block cross-tenant rows at the database level.
 func GetSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string) (*AgentSession, error) {
+	return getSession(ctx, pool, rdb, id, tenantID, nil)
+}
+
+func getSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string, afterDBRead func()) (*AgentSession, error) {
 	// cache hit
 	if cached, hit := rdb.Get(ctx, tenantID, id.String()); hit {
 		var s AgentSession
@@ -135,6 +139,10 @@ func GetSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uu
 
 	if err := json.Unmarshal(stateJSON, &s.State); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal state: %w", err)
+	}
+
+	if afterDBRead != nil {
+		afterDBRead()
 	}
 
 	// Populate cache with the REAL, fully-populated session, AFTER
