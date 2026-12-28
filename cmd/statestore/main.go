@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/Henildiyora/nexus/internal/cache"
@@ -90,17 +92,21 @@ func main() {
 	if err != nil {
 		log.Fatalf("App connection failed: %v\n", err)
 	}
-	defer appPool.Close()
 
 	if err := appPool.Ping(ctx); err != nil {
 		log.Fatalf("App pool ping failed: %v\n", err)
 	}
 	fmt.Println("Connected to CockroachDB (app role) successfully!")
 
+	metricsMux := http.NewServeMux()
+	metricsMux.Handle("/metrics", promhttp.Handler())
+	metricsServer := &http.Server{
+		Addr:    ":2112",
+		Handler: metricsMux,
+	}
 	go func() {
-		http.Handle("/metrics", promhttp.Handler())
 		fmt.Println("Metrics endpoint listening on :2112/metrics")
-		if err := http.ListenAndServe(":2112", nil); err != nil {
+		if err := metricsServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Printf("metrics server error: %v", err)
 		}
 	}()
@@ -133,9 +139,42 @@ func main() {
 		log.Fatalf("Failed to listen on %s: %v", port, err)
 	}
 
-	fmt.Printf("gRPC server listening on %s\n", port)
+	go func() {
+		fmt.Printf("gRPC server listening on %s\n", port)
+		if err := grpcServer.Serve(lis); err != nil {
+			log.Fatalf("Failed to serve: %v", err)
+		}
+	}()
 
-	if err := grpcServer.Serve(lis); err != nil {
-		log.Fatalf("Failed to serve: %v", err)
+	// Wait for SIGINT or SIGTERM, then drain in-flight RPCs before closing
+	// connections and the metrics server.
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	<-sigCtx.Done()
+
+	fmt.Println("Shutdown signal received; draining active requests...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	stopped := make(chan struct{})
+	go func() {
+		grpcServer.GracefulStop()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		fmt.Println("gRPC server stopped gracefully.")
+	case <-shutdownCtx.Done():
+		fmt.Println("gRPC graceful stop timed out; forcing stop.")
+		grpcServer.Stop()
 	}
+
+	if err := metricsServer.Shutdown(shutdownCtx); err != nil {
+		log.Printf("metrics server shutdown error: %v", err)
+	}
+	appPool.Close()
+	if err := rdb.Close(); err != nil {
+		log.Printf("redis close error: %v", err)
+	}
+	fmt.Println("Shutdown complete.")
 }
