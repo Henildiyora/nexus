@@ -138,11 +138,11 @@ func TestProof50ConcurrentWriters(t *testing.T) {
 			val := fmt.Sprintf("writer-%d", idx)
 			<-start
 
-			if err := UpdateSession(ctx, appPool, rdb, sharedID, tenantID, map[string]interface{}{"writer": val}); err != nil {
+			if _, err := UpdateSession(ctx, appPool, rdb, sharedID, tenantID, map[string]interface{}{"writer": val}); err != nil {
 				sharedFails.Add(1)
 				recordErr("shared", err)
 			}
-			if err := UpdateSession(ctx, appPool, rdb, separateIDs[idx], tenantID, map[string]interface{}{"writer": val}); err != nil {
+			if _, err := UpdateSession(ctx, appPool, rdb, separateIDs[idx], tenantID, map[string]interface{}{"writer": val}); err != nil {
 				separateFails.Add(1)
 				recordErr("separate", err)
 			}

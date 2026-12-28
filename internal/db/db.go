@@ -26,30 +26,43 @@ var (
 )
 
 // cacheReadDeadline starts before the CockroachDB read and also covers the
-// Redis SetNX write. It must stay strictly shorter than cache.InvalidatedTTL
-// (10s) so a slow reader cannot outlive an invalidation marker.
+// Redis SetIfNewer write. It must stay strictly shorter than cache.DeletedTTL
+// (10s) so a slow reader cannot outlive a delete marker.
 const cacheReadDeadline = 5 * time.Second
 
-// invalidateCache writes a short-lived marker using a context detached from
-// the caller so a client disconnect right after commit cannot skip it.
-func invalidateCache(rdb *cache.Cache, tenantID, id string) {
+// markDeletedCache writes a short-lived delete/invalidation marker using a
+// detached context so a client disconnect right after commit cannot skip it.
+func markDeletedCache(rdb *cache.Cache, tenantID, id string) {
 	if rdb == nil {
 		return
 	}
 	invCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	if err := rdb.Invalidate(invCtx, tenantID, id); err != nil {
-		log.Printf("cache invalidate failed (tenant=%s id=%s): %v", tenantID, id, err)
+	if err := rdb.MarkDeleted(invCtx, tenantID, id); err != nil {
+		log.Printf("cache mark deleted failed (tenant=%s id=%s): %v", tenantID, id, err)
 	}
 }
 
-// AgenSession mirrors a row in the agent_sessions table.
-// This is the struct pass around in Go code instead of raw SQL rows.
+// writeThroughCache updates Redis with a committed versioned session using a
+// detached context so a client disconnect right after commit cannot skip it.
+func writeThroughCache(rdb *cache.Cache, s *AgentSession) {
+	if rdb == nil {
+		return
+	}
+	wCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if err := rdb.SetIfNewer(wCtx, s.TenantID, s.ID.String(), s.Version, s); err != nil {
+		log.Printf("cache write-through failed (tenant=%s id=%s v=%d): %v", s.TenantID, s.ID, s.Version, err)
+	}
+}
+
+// AgentSession mirrors a row in the agent_sessions table.
 type AgentSession struct {
 	ID        uuid.UUID
 	AgentID   string
 	TenantID  string
 	State     map[string]interface{} // decoded JSONB
+	Version   int64
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -87,14 +100,33 @@ func InitSchema(ctx context.Context, pool *pgxpool.Pool) error {
 		agent_id   STRING NOT NULL,
 		tenant_id  STRING NOT NULL,
 		state      JSONB NOT NULL DEFAULT '{}',
+		version    INT8 NOT NULL DEFAULT 1,
 		created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 		updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 	);
 	`
 
-	_, err := pool.Exec(ctx, query)
-	if err != nil {
+	if _, err := pool.Exec(ctx, query); err != nil {
 		return fmt.Errorf("failed to create schema: %w", err)
+	}
+
+	// Ensure existing tables created before versioned caching get the column,
+	// backfilling existing rows to version = 1.
+	alterStmts := []struct {
+		sql         string
+		ignoreExist bool
+	}{
+		{`ALTER TABLE agent_sessions SET (schema_locked = false)`, false},
+		{`ALTER TABLE agent_sessions ADD COLUMN version INT8 NOT NULL DEFAULT 1`, true},
+		{`ALTER TABLE agent_sessions SET (schema_locked = true)`, false},
+	}
+	for _, s := range alterStmts {
+		if _, err := pool.Exec(ctx, s.sql); err != nil {
+			if s.ignoreExist && isAlreadyExistsErr(err) {
+				continue
+			}
+			return fmt.Errorf("failed to migrate version column on statement %q: %w", s.sql, err)
+		}
 	}
 
 	return nil
@@ -161,8 +193,8 @@ func getSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uu
 		metrics.CacheMisses.Inc()
 	}
 
-	// Deadline starts before the DB read and also covers SetNX below so a slow
-	// reader finishes or cancels well before cache.InvalidatedTTL (10s) ends.
+	// Deadline starts before the DB read and also covers SetIfNewer below so a
+	// slow reader finishes or cancels well before cache.DeletedTTL (10s) ends.
 	readCtx, cancel := context.WithTimeout(ctx, cacheReadDeadline)
 	defer cancel()
 
@@ -172,12 +204,12 @@ func getSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uu
 
 	err := WithTenantContext(readCtx, pool, tenantID, func(tx pgx.Tx) error {
 		query := `
-			SELECT id, agent_id, tenant_id, state, created_at, updated_at
+			SELECT id, agent_id, tenant_id, state, version, created_at, updated_at
 			FROM agent_sessions
 			WHERE id = $1 AND tenant_id = $2;
 		`
 		return tx.QueryRow(readCtx, query, id, tenantID).Scan(
-			&s.ID, &s.AgentID, &s.TenantID, &stateJSON, &s.CreatedAt, &s.UpdatedAt,
+			&s.ID, &s.AgentID, &s.TenantID, &stateJSON, &s.Version, &s.CreatedAt, &s.UpdatedAt,
 		)
 	})
 	if err != nil {
@@ -195,10 +227,11 @@ func getSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uu
 		afterDBRead()
 	}
 
-	// Use SetNX so a slow reader cannot overwrite a newer invalidation marker.
+	// Only replace the cached entry if this version is strictly newer and no
+	// delete marker is present.
 	if rdb != nil && readCtx.Err() == nil {
-		if err := rdb.SetNX(readCtx, tenantID, id.String(), s); err != nil {
-			log.Printf("cache populate skipped/failed (tenant=%s id=%s): %v", tenantID, id, err)
+		if err := rdb.SetIfNewer(readCtx, tenantID, id.String(), s.Version, s); err != nil {
+			log.Printf("cache populate skipped/failed (tenant=%s id=%s v=%d): %v", tenantID, id, s.Version, err)
 		}
 	}
 
@@ -308,53 +341,64 @@ func ListSessionsByAgent(ctx context.Context, pool *pgxpool.Pool, tenantID strin
 	return sessions, nil
 }
 
-// UpdateSession overwrites the state blob for an existing session and
-// bumps updated_at. Notice created_at is untouched — we only SET the
-// columns that should actually change.
-func UpdateSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string, newState map[string]interface{}) error {
+// UpdateSession overwrites the state blob for an existing session, atomically
+// increments version, returns the updated row directly from RETURNING (so
+// callers never re-read a potentially stale cache), and writes the new version
+// to Redis via SetIfNewer.
+func UpdateSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id uuid.UUID, tenantID string, newState map[string]interface{}) (*AgentSession, error) {
 	stateJSON, err := json.Marshal(newState)
 	if err != nil {
-		return fmt.Errorf("failed to marshal state: %w", err)
+		return nil, fmt.Errorf("failed to marshal state: %w", err)
 	}
 
-	// rowsAffected declared outside the closure so it survives after
-	// WithTenantContext returns — same capture pattern as InsertSession's newID.
-	var rowsAffected int64
+	var updated AgentSession
+	var returnedState []byte
+	notFound := false
 	writeAttempted := false
 
 	err = WithTenantContext(ctx, pool, tenantID, func(tx pgx.Tx) error {
-		rowsAffected = 0 // reset on transaction retry
+		notFound = false
+		updated = AgentSession{}
+		returnedState = nil
+
 		query := `
 			UPDATE agent_sessions
-			SET state = $1, updated_at = now()
-			WHERE id = $2 AND tenant_id = $3;
+			SET state = $1, version = version + 1, updated_at = now()
+			WHERE id = $2 AND tenant_id = $3
+			RETURNING id, agent_id, tenant_id, state, version, created_at, updated_at;
 		`
 		writeAttempted = true
-		tag, err := tx.Exec(ctx, query, stateJSON, id, tenantID)
-		if err != nil {
-			return err
+		err := tx.QueryRow(ctx, query, stateJSON, id, tenantID).Scan(
+			&updated.ID, &updated.AgentID, &updated.TenantID, &returnedState, &updated.Version, &updated.CreatedAt, &updated.UpdatedAt,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			notFound = true
+			return nil
 		}
-		rowsAffected = tag.RowsAffected()
-		return nil
+		return err
 	})
 	if err != nil {
-		// Invalidate on ambiguous write/commit errors in case the DB committed.
+		// Ambiguous commit/exec error: we don't know the committed version, so
+		// place a short-lived marker to prevent stale cache fills.
 		if writeAttempted {
-			invalidateCache(rdb, tenantID, id.String())
+			markDeletedCache(rdb, tenantID, id.String())
 		}
-		return fmt.Errorf("failed to update session: %w", err)
+		return nil, fmt.Errorf("failed to update session: %w", err)
 	}
 
-	if rowsAffected == 0 {
-		return fmt.Errorf("%w: id=%s", ErrNotFound, id)
+	if notFound {
+		return nil, fmt.Errorf("%w: id=%s", ErrNotFound, id)
 	}
 
-	// Write a short-lived invalidation marker with a detached context so a
-	// client disconnect cannot skip invalidation and slow readers cannot restore
-	// the pre-update value via SetNX.
-	invalidateCache(rdb, tenantID, id.String())
+	if err := json.Unmarshal(returnedState, &updated.State); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal updated state: %w", err)
+	}
 
-	return nil
+	// Write the new version straight into Redis; Lua ensures an older write or
+	// slow reader cannot overwrite it, and hot keys stay cached continuously.
+	writeThroughCache(rdb, &updated)
+
+	return &updated, nil
 }
 
 // DeleteSession hard-deletes a session row. Tenant-scoped like everything else,
@@ -378,9 +422,9 @@ func DeleteSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id
 		return nil
 	})
 	if err != nil {
-		// Invalidate on ambiguous write/commit errors in case the DB committed.
+		// Ambiguous commit/exec error: write the delete marker defensively.
 		if writeAttempted {
-			invalidateCache(rdb, tenantID, id.String())
+			markDeletedCache(rdb, tenantID, id.String())
 		}
 		return fmt.Errorf("failed to delete session: %w", err)
 	}
@@ -389,9 +433,9 @@ func DeleteSession(ctx context.Context, pool *pgxpool.Pool, rdb *cache.Cache, id
 		return fmt.Errorf("%w: id=%s", ErrNotFound, id)
 	}
 
-	// Write a short-lived invalidation marker with a detached context so slow
-	// readers cannot resurrect a deleted row via SetNX.
-	invalidateCache(rdb, tenantID, id.String())
+	// Leave a short-lived delete marker so slow readers or late writers cannot
+	// resurrect the deleted row via SetIfNewer.
+	markDeletedCache(rdb, tenantID, id.String())
 
 	return nil
 }

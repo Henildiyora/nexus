@@ -161,14 +161,9 @@ func (s *StateStoreServer) UpdateSession(ctx context.Context, req *statestore.Up
 
 	stateMap := req.State.AsMap()
 
-	if err := db.UpdateSession(ctx, s.Pool, s.Cache, id, tenantID, stateMap); err != nil {
-		return nil, toGRPCError("UpdateSession", err)
-	}
-
-	// Fetch fresh copy internally without counting toward user-read cache stats.
-	session, err := db.GetSessionInternal(ctx, s.Pool, s.Cache, id, tenantID)
+	session, err := db.UpdateSession(ctx, s.Pool, s.Cache, id, tenantID, stateMap)
 	if err != nil {
-		return nil, toGRPCError("UpdateSession fetch", err)
+		return nil, toGRPCError("UpdateSession", err)
 	}
 
 	protoSession, err := toProtoSession(session)

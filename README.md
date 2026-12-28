@@ -99,12 +99,18 @@ Table owners bypass Row-Level Security by default in CockroachDB (and Postgres).
 CockroachDB supports **prefix columns** on vector indexes — using `tenant_id` as a prefix means the database maintains a logically separate vector index per tenant. A similarity search for one tenant only ever scans that tenant's vectors, regardless of how large other tenants' data grows.
 
 ### Why Redis as a write-through cache, not write-behind?
-Every write goes to CockroachDB (source of truth) **first**. After an update or delete, Nexus writes a short-lived invalidation marker (`10s` TTL) to Redis using a detached context, and readers populate Redis with `SET NX` under a `5s` deadline so a slow reader cannot overwrite the marker.
+Every write goes to CockroachDB (source of truth) **first**. Each `agent_sessions` row carries a monotonic `version` column incremented atomically on every update (`UPDATE ... SET version = version + 1 ... RETURNING ...`).
+
+Redis stores each session as a hash under `session:v2:<tenant_id>:<id>` (`v` = version, `d` = JSON payload, `60s` TTL):
+- **Reads (`Get`):** single `HGET` on field `d` (zero Lua overhead on cache hits).
+- **Writes & cache fills (`SetIfNewer`):** small Lua script writes `(v, d)` only if no delete marker is present and `incoming_version > current_version`, so updated hot keys stay cached continuously without blocking reads behind an invalidation marker, and late/older writes or slow readers can never overwrite a newer version.
+- **Deletes (`MarkDeleted`):** Lua script atomically clears cached fields and stores a `deleted=1` marker (`10s` TTL) that `SetIfNewer` refuses to overwrite until it expires. Readers run under a `5s` deadline (strictly shorter than `10s`).
 
 **Known cache limits (honest trade-offs):**
-- **Redis unreachable during a write:** If Redis is down or paused when an update or delete commits, the invalidation marker cannot be saved. If Redis later returns with the older entry still in memory, reads can return stale data until that entry's `60s` TTL expires.
+- **Redis unreachable during an update:** If the cache write after a committed update fails, the error is logged; if Redis still holds an older version, reads can return stale data until that entry's `60s` TTL expires or a newer version overwrites it.
+- **Ambiguous update or delete error:** If a write returns an unclear error after attempting execution, Nexus writes the `10s` delete marker defensively so slow readers cannot fill stale data.
 - **API key cache TTL:** Valid API key hashes are cached in memory for `API_KEY_CACHE_TTL` (default `30s`), so a revoked key can keep working until that TTL expires.
-- When Redis is stopped, short client timeouts (`200ms`, `0` retries) ensure reads fail fast and fall back to CockroachDB while logging the Redis error.
+- When Redis is stopped, short client timeouts (`200ms`, `DialerRetries: 1`) ensure reads fail fast and fall back to CockroachDB while logging the Redis error.
 
 ---
 

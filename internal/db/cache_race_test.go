@@ -110,10 +110,16 @@ func TestStaleCacheRaceOnUpdate(t *testing.T) {
 
 	<-readDone
 
-	// While the reader is paused, update the session to "new" and invalidate cache.
-	if err := UpdateSession(ctx, appPool, rdb, id, tenantID, map[string]interface{}{"version": "new"}); err != nil {
+	// While the reader is paused, update the session to "new" (version 2) and
+	// write-through to Redis with SetIfNewer.
+	updated, err := UpdateSession(ctx, appPool, rdb, id, tenantID, map[string]interface{}{"version": "new"})
+	if err != nil {
 		close(resumeRead)
 		t.Fatalf("UpdateSession failed: %v", err)
+	}
+	if updated.Version != 2 {
+		close(resumeRead)
+		t.Fatalf("expected updated version=2, got %d", updated.Version)
 	}
 
 	// Let the slow reader resume and attempt to populate Redis with "old".
