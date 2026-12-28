@@ -1,22 +1,18 @@
-# Build
-FROM golang:1.26-alpine AS builder
+# Build stage: pinned Go version matching go.mod
+FROM golang:1.26.3-alpine AS builder
 
 WORKDIR /app
 
-# Copy dependency files first and download deps — this is a caching
-# optimization: Docker only re-runs `go mod download` if go.mod/go.sum
-# actually changed, not on every single code edit.
+# Copy dependency files first so Docker caches `go mod download`
+# until go.mod or go.sum actually changes.
 COPY go.mod go.sum ./
 RUN go mod download
 
-# Now copy the rest of the source and build
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -o /statestore ./cmd/statestore
 
-# Run
-# Alpine is a minimal Linux distro — final image is tens of MB, not GBs,
-# since it doesn't carry the Go compiler/toolchain at all.
-FROM alpine:latest
+# Runtime stage: minimal pinned Alpine image (no Go toolchain)
+FROM alpine:3.25.1
 
 WORKDIR /root/
 

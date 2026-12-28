@@ -40,8 +40,10 @@ func main() {
 	}
 	fmt.Println("Connected to Redis cache")
 
-	if adminConnString == "" || appConnString == "" || appPassword == "" {
-		log.Fatal("missing one of DATABASE_URL_ADMIN, DATABASE_URL_APP, NEXUS_APP_PASSWORD")
+	// NEXUS_APP_PASSWORD is optional so local insecure CockroachDB works
+	// (insecure mode rejects role passwords). Set it for secure/TLS clusters.
+	if adminConnString == "" || appConnString == "" {
+		log.Fatal("missing one of DATABASE_URL_ADMIN, DATABASE_URL_APP")
 	}
 
 	ctx := context.Background()

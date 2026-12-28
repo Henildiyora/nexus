@@ -425,24 +425,35 @@ func isAlreadyExistsErr(err error) bool {
 		strings.Contains(msg, "already enabled")
 }
 
-// SetupAppRole creates a dedicated, non-owner role for the application to
-// connect as. This role is NOT the table owner, so RLS policies apply to it
-// fully. Real systems always separate "admin/migration identity" from
-// "runtime application identity" — this is that separation, done in code.
+// SetupAppRole creates a dedicated, non-owner role (nexus_app) for runtime
+// queries. Because it does not own agent_sessions, Row-Level Security policies
+// always apply to it.
+//
+// Pass an empty appPassword when running CockroachDB in insecure mode, which
+// forbids setting or updating role passwords. When appPassword is non-empty
+// (secure/TLS clusters), the password is set on create and updated if the role
+// already exists.
 func SetupAppRole(ctx context.Context, pool *pgxpool.Pool, appPassword string) error {
-	// create the role, ignoring "already exists" for idempotency
-	createRoleSQL := fmt.Sprintf(
-		`CREATE ROLE nexus_app WITH LOGIN PASSWORD '%s'`,
-		appPassword, // see note below on why this is safe here
-	)
+	// Create/alter role statements do not accept $1 parameters, so escape any
+	// single quotes when interpolating a password.
+	escapedPassword := strings.ReplaceAll(appPassword, "'", "''")
+
+	createRoleSQL := `CREATE ROLE nexus_app WITH LOGIN`
+	if appPassword != "" {
+		createRoleSQL = fmt.Sprintf(`CREATE ROLE nexus_app WITH LOGIN PASSWORD '%s'`, escapedPassword)
+	}
+
 	if _, err := pool.Exec(ctx, createRoleSQL); err != nil {
 		if !isAlreadyExistsErr(err) {
 			return fmt.Errorf("failed to create nexus_app role: %w", err)
 		}
-		// Role already exists — update its password anyway, in case it changed
-		alterSQL := fmt.Sprintf(`ALTER ROLE nexus_app WITH LOGIN PASSWORD '%s'`, appPassword)
-		if _, err := pool.Exec(ctx, alterSQL); err != nil {
-			return fmt.Errorf("failed to update nexus_app password: %w", err)
+		// Role already exists. Only update the password when one is provided,
+		// because insecure CockroachDB rejects PASSWORD statements.
+		if appPassword != "" {
+			alterSQL := fmt.Sprintf(`ALTER ROLE nexus_app WITH LOGIN PASSWORD '%s'`, escapedPassword)
+			if _, err := pool.Exec(ctx, alterSQL); err != nil {
+				return fmt.Errorf("failed to update nexus_app password: %w", err)
+			}
 		}
 	}
 
