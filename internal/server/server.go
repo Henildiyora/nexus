@@ -48,19 +48,24 @@ func toProtoSession(s *db.AgentSession) (*statestore.Session, error) {
 	}, nil
 }
 
-// RPC method implementations
+// RPC method implementations. Every RPC resolves the tenant ID from the
+// authenticated API key context and rejects mismatched req.TenantId values.
 func (s *StateStoreServer) CreateSession(ctx context.Context, req *statestore.CreateSessionRequest) (*statestore.SessionResponse, error) {
+	tenantID, err := resolveTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
 
 	// req.State is a *structpb.Struct - convert to plain Go map for db layer
 	stateMap := req.State.AsMap()
 
-	newID, err := db.InsertSession(ctx, s.Pool, req.AgentId, req.TenantId, stateMap)
+	newID, err := db.InsertSession(ctx, s.Pool, req.AgentId, tenantID, stateMap)
 	if err != nil {
 		return nil, fmt.Errorf("create session failed: %w", err)
 	}
 
-	// Featch it back, return the full row (with timestemps, etc.)
-	session, err := db.GetSession(ctx, s.Pool, s.Cache, newID, req.TenantId)
+	// Fetch it back to return the full row (with timestamps, etc.)
+	session, err := db.GetSession(ctx, s.Pool, s.Cache, newID, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("fetch after create failed: %w", err)
 	}
@@ -74,12 +79,17 @@ func (s *StateStoreServer) CreateSession(ctx context.Context, req *statestore.Cr
 }
 
 func (s *StateStoreServer) GetSession(ctx context.Context, req *statestore.GetSessionRequest) (*statestore.SessionResponse, error) {
+	tenantID, err := resolveTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	id, err := uuid.Parse(req.Id)
 	if err != nil {
 		return nil, fmt.Errorf("invalid session id: %w", err)
 	}
 
-	session, err := db.GetSession(ctx, s.Pool, s.Cache, id, req.TenantId)
+	session, err := db.GetSession(ctx, s.Pool, s.Cache, id, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("get session failed: %w", err)
 	}
@@ -93,7 +103,12 @@ func (s *StateStoreServer) GetSession(ctx context.Context, req *statestore.GetSe
 }
 
 func (s *StateStoreServer) ListSessionsByTenant(ctx context.Context, req *statestore.ListSessionsByTenantRequest) (*statestore.ListSessionsResponse, error) {
-	sessions, err := db.ListSessionsByTenant(ctx, s.Pool, req.TenantId)
+	tenantID, err := resolveTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
+	sessions, err := db.ListSessionsByTenant(ctx, s.Pool, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions failed: %w", err)
 	}
@@ -111,6 +126,11 @@ func (s *StateStoreServer) ListSessionsByTenant(ctx context.Context, req *states
 }
 
 func (s *StateStoreServer) UpdateSession(ctx context.Context, req *statestore.UpdateSessionRequest) (*statestore.SessionResponse, error) {
+	tenantID, err := resolveTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	id, err := uuid.Parse(req.Id)
 	if err != nil {
 		return nil, fmt.Errorf("invalid session id: %w", err)
@@ -118,12 +138,12 @@ func (s *StateStoreServer) UpdateSession(ctx context.Context, req *statestore.Up
 
 	stateMap := req.State.AsMap()
 
-	if err := db.UpdateSession(ctx, s.Pool, s.Cache, id, req.TenantId, stateMap); err != nil {
+	if err := db.UpdateSession(ctx, s.Pool, s.Cache, id, tenantID, stateMap); err != nil {
 		return nil, fmt.Errorf("update session failed: %w", err)
 	}
 
-	// Featch fresh copy to return the updated row (with new updated_at)
-	session, err := db.GetSession(ctx, s.Pool, s.Cache, id, req.TenantId)
+	// Fetch fresh copy to return the updated row (with new updated_at)
+	session, err := db.GetSession(ctx, s.Pool, s.Cache, id, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("fetch after update failed: %w", err)
 	}
@@ -137,12 +157,17 @@ func (s *StateStoreServer) UpdateSession(ctx context.Context, req *statestore.Up
 }
 
 func (s *StateStoreServer) DeleteSession(ctx context.Context, req *statestore.DeleteSessionRequest) (*statestore.DeleteSessionResponse, error) {
+	tenantID, err := resolveTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	id, err := uuid.Parse(req.Id)
 	if err != nil {
 		return nil, fmt.Errorf("invalid session id: %w", err)
 	}
 
-	if err := db.DeleteSession(ctx, s.Pool, s.Cache, id, req.TenantId); err != nil {
+	if err := db.DeleteSession(ctx, s.Pool, s.Cache, id, tenantID); err != nil {
 		return nil, fmt.Errorf("delete session failed: %w", err)
 	}
 
@@ -159,6 +184,11 @@ func isValidInterval(interval string) bool {
 }
 
 func (s *StateStoreServer) GetSessionAsOf(ctx context.Context, req *statestore.GetSessionAsOfRequest) (*statestore.SessionResponse, error) {
+	tenantID, err := resolveTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	id, err := uuid.Parse(req.Id)
 	if err != nil {
 		return nil, fmt.Errorf("invalid session id: %w", err)
@@ -168,7 +198,7 @@ func (s *StateStoreServer) GetSessionAsOf(ctx context.Context, req *statestore.G
 		return nil, fmt.Errorf("invalid interval format: %q", req.Interval)
 	}
 
-	session, err := db.GetSessionAsOf(ctx, s.Pool, id, req.TenantId, req.Interval)
+	session, err := db.GetSessionAsOf(ctx, s.Pool, id, tenantID, req.Interval)
 	if err != nil {
 		return nil, fmt.Errorf("get session as-of failed: %w", err)
 	}
@@ -182,16 +212,21 @@ func (s *StateStoreServer) GetSessionAsOf(ctx context.Context, req *statestore.G
 }
 
 func (s *StateStoreServer) CreateSessionWithEmbedding(ctx context.Context, req *statestore.CreateSessionWithEmbeddingRequest) (*statestore.SessionResponse, error) {
+	tenantID, err := resolveTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	stateMap := req.State.AsMap()
 
 	// req.Embedding comes over the wire as []float32 already (protobuf's
 	// `repeated float` maps directly to a Go float32 slice — no conversion needed)
-	newID, err := db.InsertSessionWithEmbedding(ctx, s.Pool, req.AgentId, req.TenantId, stateMap, req.Embedding)
+	newID, err := db.InsertSessionWithEmbedding(ctx, s.Pool, req.AgentId, tenantID, stateMap, req.Embedding)
 	if err != nil {
 		return nil, fmt.Errorf("create session with embedding failed: %w", err)
 	}
 
-	session, err := db.GetSession(ctx, s.Pool, s.Cache, newID, req.TenantId)
+	session, err := db.GetSession(ctx, s.Pool, s.Cache, newID, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("fetch after create failed: %w", err)
 	}
@@ -205,12 +240,17 @@ func (s *StateStoreServer) CreateSessionWithEmbedding(ctx context.Context, req *
 }
 
 func (s *StateStoreServer) SearchSimilarSessions(ctx context.Context, req *statestore.SearchSimilarSessionsRequest) (*statestore.SearchSimilarSessionsResponse, error) {
+	tenantID, err := resolveTenant(ctx, req.TenantId)
+	if err != nil {
+		return nil, err
+	}
+
 	limit := int(req.Limit)
 	if limit <= 0 {
 		limit = 5 // sensible default if caller doesn't specify
 	}
 
-	sessions, err := db.SearchSimilarSessions(ctx, s.Pool, req.TenantId, req.QueryEmbedding, limit)
+	sessions, err := db.SearchSimilarSessions(ctx, s.Pool, tenantID, req.QueryEmbedding, limit)
 	if err != nil {
 		return nil, fmt.Errorf("search similar sessions failed: %w", err)
 	}
