@@ -87,8 +87,8 @@ func (s *StateStoreServer) CreateSession(ctx context.Context, req *statestore.Cr
 		return nil, toGRPCError("CreateSession", err)
 	}
 
-	// Fetch it back to return the full row (with timestamps, etc.)
-	session, err := db.GetSession(ctx, s.Pool, s.Cache, newID, tenantID)
+	// Fetch it back internally without counting toward user-read cache stats.
+	session, err := db.GetSessionInternal(ctx, s.Pool, s.Cache, newID, tenantID)
 	if err != nil {
 		return nil, toGRPCError("CreateSession fetch", err)
 	}
@@ -161,14 +161,9 @@ func (s *StateStoreServer) UpdateSession(ctx context.Context, req *statestore.Up
 
 	stateMap := req.State.AsMap()
 
-	if err := db.UpdateSession(ctx, s.Pool, s.Cache, id, tenantID, stateMap); err != nil {
-		return nil, toGRPCError("UpdateSession", err)
-	}
-
-	// Fetch fresh copy to return the updated row (with new updated_at)
-	session, err := db.GetSession(ctx, s.Pool, s.Cache, id, tenantID)
+	session, err := db.UpdateSession(ctx, s.Pool, s.Cache, id, tenantID, stateMap)
 	if err != nil {
-		return nil, toGRPCError("UpdateSession fetch", err)
+		return nil, toGRPCError("UpdateSession", err)
 	}
 
 	protoSession, err := toProtoSession(session)
@@ -247,7 +242,7 @@ func (s *StateStoreServer) CreateSessionWithEmbedding(ctx context.Context, req *
 		return nil, toGRPCError("CreateSessionWithEmbedding", err)
 	}
 
-	session, err := db.GetSession(ctx, s.Pool, s.Cache, newID, tenantID)
+	session, err := db.GetSessionInternal(ctx, s.Pool, s.Cache, newID, tenantID)
 	if err != nil {
 		return nil, toGRPCError("CreateSessionWithEmbedding fetch", err)
 	}

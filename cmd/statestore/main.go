@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -130,7 +131,16 @@ func main() {
 			auth.UnaryServerInterceptor(authenticator.AuthFunc),
 		),
 	)
-	stateStoreServer := server.NewStateStoreServer(appPool, rdb)
+	// Allow disabling Redis session caching for honest A/B benchmarks.
+	// API key caching stays enabled either way.
+	sessionCacheEnabled := !strings.EqualFold(os.Getenv("SESSION_CACHE_ENABLED"), "false")
+	var sessionCache *cache.Cache
+	if sessionCacheEnabled {
+		sessionCache = rdb
+	}
+	fmt.Printf("Session cache enabled: %v\n", sessionCacheEnabled)
+
+	stateStoreServer := server.NewStateStoreServer(appPool, sessionCache)
 	statestorepb.RegisterStateStoreServiceServer(grpcServer, stateStoreServer)
 
 	port := ":50051"
