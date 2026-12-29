@@ -1,0 +1,6 @@
+grpcio==1.83.0
+protobuf==7.35.1
+mcp==1.30.0
+sentence-transformers==5.7.0
+langgraph==1.2.11
+langchain-mcp-adapters==0.3.2
