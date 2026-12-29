@@ -1,0 +1,86 @@
+{
+    "root_group": {
+        "name": "",
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {},
+        "checks": {
+            "status is OK": {
+                "passes": 181586,
+                "fails": 0,
+                "name": "status is OK",
+                "path": "::status is OK",
+                "id": "d83a99fb6db0de09e9f0d32dd8d2e9d5"
+            }
+        }
+    },
+    "metrics": {
+        "iterations": {
+            "count": 181586,
+            "rate": 3016.152626298962
+        },
+        "data_received": {
+            "count": 39548672,
+            "rate": 656905.4383016104
+        },
+        "checks": {
+            "passes": 181586,
+            "fails": 0,
+            "value": 1
+        },
+        "nexus_write_latency_ms": {
+            "avg": 505.8969192339717,
+            "min": 44,
+            "med": 441,
+            "p(95)": 1082,
+            "p(99)": 1634.86,
+            "max": 2088
+        },
+        "nexus_bench_writes": {
+            "count": 18015,
+            "rate": 299.23005938109657
+        },
+        "grpc_req_duration": {
+            "avg": 66.00361490868265,
+            "min": 0.380459,
+            "med": 10.189458,
+            "p(95)": 457.5449379999999,
+            "p(99)": 860.8826973499995,
+            "max": 2087.359583
+        },
+        "nexus_read_latency_ms": {
+            "avg": 17.64577461775009,
+            "min": 0,
+            "med": 9,
+            "p(95)": 38,
+            "p(99)": 260.29999999999853,
+            "max": 1424
+        },
+        "iteration_duration": {
+            "avg": 66.1691695152096,
+            "min": 0.421417,
+            "med": 10.311687,
+            "p(95)": 457.7188434999997,
+            "p(99)": 861.0251642999996,
+            "max": 2087.457042
+        },
+        "vus": {
+            "value": 200,
+            "min": 200,
+            "max": 200
+        },
+        "vus_max": {
+            "value": 200,
+            "min": 200,
+            "max": 200
+        },
+        "nexus_bench_reads": {
+            "count": 163571,
+            "rate": 2716.9225669178654
+        },
+        "data_sent": {
+            "count": 26428420,
+            "rate": 438977.3902830175
+        }
+    }
+}

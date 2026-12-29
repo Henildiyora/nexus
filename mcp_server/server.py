@@ -10,7 +10,7 @@ import os
 
 import grpc
 from google.protobuf.struct_pb2 import Struct
-from mcp.server import MCPServer
+from mcp.server.fastmcp import FastMCP
 from sentence_transformers import SentenceTransformer
 
 from statestore import statestore_pb2, statestore_pb2_grpc
@@ -47,7 +47,7 @@ def embed_text(text: str) -> list[float]:
     return vector.tolist()
 
 
-mcp = MCPServer("nexus-memory")
+mcp = FastMCP("nexus-memory")
 
 
 @mcp.tool()

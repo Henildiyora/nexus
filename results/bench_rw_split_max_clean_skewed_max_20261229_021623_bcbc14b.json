@@ -1,0 +1,86 @@
+{
+    "metrics": {
+        "data_sent": {
+            "count": 56815590,
+            "rate": 941637.1202740447
+        },
+        "iterations": {
+            "count": 393984,
+            "rate": 6529.72114157486
+        },
+        "checks": {
+            "passes": 393984,
+            "fails": 0,
+            "value": 1
+        },
+        "vus_max": {
+            "value": 200,
+            "min": 200,
+            "max": 200
+        },
+        "nexus_bench_reads": {
+            "count": 354539,
+            "rate": 5875.976699086281
+        },
+        "nexus_write_latency_ms": {
+            "p(95)": 328,
+            "p(99)": 415,
+            "max": 956,
+            "avg": 225.88530865762453,
+            "min": 55,
+            "med": 216
+        },
+        "vus": {
+            "min": 200,
+            "max": 200,
+            "value": 200
+        },
+        "data_received": {
+            "count": 85726353,
+            "rate": 1420791.6554332394
+        },
+        "iteration_duration": {
+            "avg": 30.5501200053098,
+            "min": 0.502125,
+            "med": 7.096208,
+            "p(95)": 217.54193569999998,
+            "p(99)": 290.80535749999996,
+            "max": 956.321333
+        },
+        "nexus_bench_writes": {
+            "count": 39445,
+            "rate": 653.7444424885791
+        },
+        "grpc_req_duration": {
+            "max": 956.144458,
+            "avg": 30.427340928273942,
+            "min": 0.434959,
+            "med": 6.993271,
+            "p(95)": 217.41297314999986,
+            "p(99)": 290.68855999999994
+        },
+        "nexus_read_latency_ms": {
+            "p(99)": 30,
+            "max": 912,
+            "avg": 8.75746250765078,
+            "min": 0,
+            "med": 7,
+            "p(95)": 17
+        }
+    },
+    "root_group": {
+        "name": "",
+        "path": "",
+        "id": "d41d8cd98f00b204e9800998ecf8427e",
+        "groups": {},
+        "checks": {
+            "status is OK": {
+                "fails": 0,
+                "name": "status is OK",
+                "path": "::status is OK",
+                "id": "d83a99fb6db0de09e9f0d32dd8d2e9d5",
+                "passes": 393984
+            }
+        }
+    }
+}

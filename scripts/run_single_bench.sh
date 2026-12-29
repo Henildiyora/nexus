@@ -133,6 +133,10 @@ cache_misses:       {dm:.0f}
 user_read_hit_rate: {hit_rate:.2f}%
 db_tx_retries:      {dr:.0f}
 """
+for label_rw, key in [("read_latency", "nexus_read_latency_ms"), ("write_latency", "nexus_write_latency_ms")]:
+    if key in d:
+        rw = d[key]
+        summary += f"{label_rw}_ms:   p50={rw.get('med', 0):.2f} p95={rw.get('p(95)', 0):.2f} p99={rw.get('p(99)', 0):.2f} max={rw.get('max', 0):.2f}\n"
 print(summary)
 with open(out_txt, "a") as f:
     f.write(summary)
