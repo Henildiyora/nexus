@@ -19,7 +19,7 @@
 
 import grpc from 'k6/net/grpc';
 import { check } from 'k6';
-import { Counter } from 'k6/metrics';
+import { Counter, Trend } from 'k6/metrics';
 
 const target = __ENV.GRPC_TARGET || '127.0.0.1:50051';
 const pattern = __ENV.PATTERN || 'skewed';
@@ -36,6 +36,8 @@ const tenants = JSON.parse(open(dataFile));
 const grpcErrors = new Counter('nexus_bench_errors');
 const grpcReads = new Counter('nexus_bench_reads');
 const grpcWrites = new Counter('nexus_bench_writes');
+const readLatency = new Trend('nexus_read_latency_ms', true);
+const writeLatency = new Trend('nexus_write_latency_ms', true);
 
 const client = new grpc.Client();
 client.load(['../proto'], 'statestore/statestore.proto');
@@ -91,6 +93,7 @@ export default function () {
   };
 
   let resp;
+  const startMs = Date.now();
   if (Math.random() < 0.9) {
     grpcReads.add(1);
     resp = client.invoke(
@@ -98,6 +101,7 @@ export default function () {
       { id: sessionID },
       params
     );
+    readLatency.add(Date.now() - startMs);
   } else {
     grpcWrites.add(1);
     resp = client.invoke(
@@ -108,6 +112,7 @@ export default function () {
       },
       params
     );
+    writeLatency.add(Date.now() - startMs);
   }
 
   const ok = check(resp, {
