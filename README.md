@@ -39,6 +39,12 @@ Agents call tools like `memory_store`, `memory_retrieve`, `memory_search_semanti
 
 ## Quick Start (fresh clone)
 
+### Prerequisites
+- **Docker (with Compose v2):** needed for `docker compose up --build -d`, `make demo`, `make load`, and `./scripts/run_proofs.sh`.
+- **Go 1.26+:** needed for `go run ./cmd/apikeys`, `make demo`, `make load`, and `./scripts/run_proofs.sh`.
+- **Python 3.11+ (with `venv`):** needed for `make demo` and `make load` (auto-creates `mcp_server/venv` from `mcp_server/requirements.txt`).
+- **k6:** needed only for `make load` and the benchmark scripts (`brew install k6`).
+
 All published ports bind to `127.0.0.1` because local CockroachDB runs in `--insecure` mode.
 
 ```bash
@@ -47,7 +53,7 @@ cd nexus
 docker compose up --build -d
 ```
 
-No `.env` file is required for local use (Compose has safe local defaults; see [.env.example](file:///Users/diyorahenils/Documents/golang/nexus/.env.example) to override them).
+No `.env` file is required for local use (Compose has safe local defaults; see [.env.example](.env.example) to override them).
 
 | Service | URL / Address | Notes |
 |---|---|---|
@@ -129,20 +135,23 @@ Replacing a 10s post-update invalidation marker with a monotonic `version` colum
 | off | uniform | max (200 VU) | 2,359.3 | 0 | 70.36 | 153.54 | 250.59 | 0.00% | 4 |
 | on | uniform | max (200 VU) | 7,158.2 | 0 | 7.33 | 201.48 | 253.98 | 100.00% | 89 |
 
-Full raw output and per-run JSON live in [results/](file:///Users/diyorahenils/Documents/golang/nexus/results).
+Full raw output and per-run JSON live in [results/](results/).
 
-### Where the `max` throughput `p95` goes (separate read vs. write run)
-In one `skewed` `max` run (`cache=on`, `3,016 req/s`, `99.98%` hit rate; Grafana was restarting in the background during this run, lowering peak RPS vs. the matrix above):
-- **Reads (90%, Redis hits):** `p50=9.00 ms`, `p95=38.00 ms`, `p99=260.30 ms`
-- **Writes (10%, CockroachDB `UpdateSession`, `264` tx retries):** `p50=441.00 ms`, `p95=1,082.00 ms`, `p99=1,634.86 ms`
+### Read vs. write latency at `max` throughput (`skewed`, `cache=on`)
+Two runs are kept in `results/` — the first overlapped with Grafana restarting, and the second ran with nothing restarting:
 
-The high overall `p95` under saturation is driven by the 10% DB writes queuing behind single-node CockroachDB and `MaxConns=20`, not by Redis reads.
+| Run | Actual RPS | Hit rate | Read p50 / p95 / p99 (ms) | Write p50 / p95 / p99 (ms) | Combined p95 (ms) | DB retries |
+|---|---:|---:|---:|---:|---:|---:|
+| [With Grafana restarting](results/bench_rw_split_max_skewed_max_20261229_020818_063c232.txt) | 3,016.2 | 99.98% | 9.00 / 38.00 / 260.30 | 441.00 / 1,082.00 / 1,634.86 | 457.54 | 264 |
+| **[Clean run (nothing restarting)](results/bench_rw_split_max_clean_skewed_max_20261229_021623_bcbc14b.txt)** | **6,529.7** | **100.00%** | **7.00 / 17.00 / 30.00** | **216.00 / 328.00 / 415.00** | **217.41** | **644** |
+
+Writes are slower than reads under load, so the 10% `UpdateSession` share dominates the combined `p95`. Single-node CockroachDB queuing behind `MaxConns=20` and transaction retries are likely causes, though not individually confirmed.
 
 ### Proof Suite Summary
-Saved in [proof_20261228_212503_12f8af3.txt](file:///Users/diyorahenils/Documents/golang/nexus/results/proof_20261228_212503_12f8af3.txt) (plus the strengthened canary run):
+Saved in [results/proof_20261229_021802_bcbc14b.txt](results/proof_20261229_021802_bcbc14b.txt) (commit `bcbc14b`):
 - **10,000 cross-tenant attempts** across 50 tenants (all 8 RPCs, half cached in Redis): `blocked=10000`, `leaks=0`, `failures=0`, `victim_rows_unchanged=100/100`.
 - **Strengthened canary** (throwaway DB, tenant enforcement OFF + RLS OFF): detected `5/5` leaks.
-- **50 simultaneous writers** on shared + separate rows: failed `42/50` (`SQLSTATE 40001`) before `crdbpgxv5` retries; **`0` failures** after (523 retried transactions in that run).
+- **50 simultaneous writers** on shared + separate rows: failed `42/50` (`SQLSTATE 40001`) before `crdbpgxv5` retries; **`0` failures** after (398 retried transactions in the latest run).
 - **Direct SQL as `nexus_app` with no `WHERE` filter:** tenant A saw only A (1 row), tenant B saw only B (1 row), unset tenant saw `0` rows.
 - **Deterministic stale-cache race tests:** failed on update and delete before the fix; pass with `version` + `SetIfNewer` / `MarkDeleted` Lua scripts.
 - **Time travel:** read pre-update and pre-delete versions; another tenant received `NotFound` for both.
